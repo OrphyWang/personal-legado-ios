@@ -36,10 +36,11 @@ struct BundledConfigVerificationTests {
         #expect(tocList.count == 36)
     }
 
-    @Test func localBookstoreCatalogLoadsAllThirtySixCategories() throws {
+    @Test func localBookstoreCatalogLoadsAllThirtySixCategories() async throws {
         let catalog = LocalBookstoreCatalog.createBookSource()
-        let kinds = try BookExploreService().kinds(for: catalog)
-        #expect(kinds.count == 36)
+        let report = await BookExploreService().kinds(for: catalog)
+        #expect(report.diagnostics.isEmpty)
+        #expect(report.kinds.count == 36)
 
         let tempBundleURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("LocalBookstoreTestBundle-\(UUID().uuidString)", isDirectory: true)
@@ -52,11 +53,11 @@ struct BundledConfigVerificationTests {
         )
         let bundle = try #require(Bundle(url: tempBundleURL))
 
-        for kind in kinds {
+        for kind in report.kinds {
             let navURL = try #require(kind.navigableURL)
             let page1 = LocalBookstoreCatalog.loadCategory(url: navURL, page: 1, source: catalog, bundle: bundle)
             #expect(!page1.isEmpty)
-            #expect(Set(page1.map(\.id)).count == page1.count)
+            #expect(Set(page1.map { $0.id }).count == page1.count)
 
             let page2 = LocalBookstoreCatalog.loadCategory(url: navURL, page: 2, source: catalog, bundle: bundle)
             #expect(page2.isEmpty)
