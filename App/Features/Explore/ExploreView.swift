@@ -407,7 +407,11 @@ private struct ExploreSourceView: View {
         default:
             ForEach(model.books) { book in
                 NavigationLink {
-                    BookDetailView(searchBook: book, source: model.source)
+                    if book.origin == LocalBookstoreCatalog.sourceURL {
+                        SearchView(initialKeyword: book.name)
+                    } else {
+                        BookDetailView(searchBook: book, source: model.source)
+                    }
                 } label: {
                     ExploreBookRow(book: book)
                 }

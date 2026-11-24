@@ -93,7 +93,12 @@ final class SearchViewModel: ObservableObject {
 
     private func eligible(_ sources: [BookSource]) -> [BookSource] {
         var seen = Set<String>()
-        return sources.filter { $0.enabled && $0.searchUrl?.isEmpty == false && seen.insert($0.id).inserted }
+        return sources.filter {
+            $0.enabled &&
+            $0.bookSourceUrl != LocalBookstoreCatalog.sourceURL &&
+            $0.searchUrl?.isEmpty == false &&
+            seen.insert($0.id).inserted
+        }
     }
 
     private func startWorker(loadCache: Bool = false) {

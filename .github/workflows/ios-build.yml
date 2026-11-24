@@ -1,0 +1,65 @@
+name: Build Personal iOS IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - master
+
+jobs:
+  build-ios:
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Select latest Xcode toolchain
+        run: |
+          LATEST_XCODE=$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$LATEST_XCODE" ]; then
+            sudo xcode-select -s "$LATEST_XCODE/Contents/Developer"
+          fi
+          xcodebuild -version
+          swift --version
+
+      - name: Validate Xcode project and bundled JSON resources
+        run: |
+          plutil -lint Legado.xcodeproj/project.pbxproj
+          for f in App/Resources/*.json; do
+            echo "Validating $f..."
+            python3 -m json.tool "$f" >/dev/null
+          done
+
+      - name: Run LegadoCore tests on macOS
+        run: swift test --disable-sandbox
+
+      - name: Build unsigned iOS device app (.app)
+        run: |
+          xcodebuild \
+            -project Legado.xcodeproj \
+            -scheme Legado \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            clean build
+
+      - name: Package unsigned IPA
+        run: |
+          APP_PATH=$(find DerivedData/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' | head -n 1)
+          test -n "$APP_PATH"
+          test -d "$APP_PATH"
+          rm -rf build_ipa && mkdir -p build_ipa/Payload
+          cp -R "$APP_PATH" build_ipa/Payload/
+          cd build_ipa
+          zip -r -y "../PersonalReader-iOS.ipa" Payload
+
+      - name: Upload PersonalReader-iOS.ipa artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PersonalReader-iOS-IPA
+          path: PersonalReader-iOS.ipa
+          if-no-files-found: error

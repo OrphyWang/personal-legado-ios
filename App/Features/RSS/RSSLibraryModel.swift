@@ -105,6 +105,23 @@ final class RSSLibraryModel: ObservableObject {
         sources = try await sourceRepository.all()
     }
 
+    func importBundledDefaults(_ data: Data) async {
+        guard let incoming = try? importer.decode(data).sources, !incoming.isEmpty else { return }
+        var existingIDs = Set(sources.map(\.sourceUrl))
+        var updated = sources
+        for source in incoming where existingIDs.insert(source.sourceUrl).inserted {
+            updated.append(source)
+        }
+        if updated.count != sources.count {
+            try? await sourceRepository.save(updated)
+            if let reloaded = try? await sourceRepository.all() {
+                sources = reloaded
+            } else {
+                sources = updated
+            }
+        }
+    }
+
     func setEnabled(_ enabled: Bool, source: RssSource) async {
         do { try await sourceRepository.setEnabled(enabled, sourceURL: source.sourceUrl); sources = try await sourceRepository.all() }
         catch { errorMessage = error.localizedDescription }

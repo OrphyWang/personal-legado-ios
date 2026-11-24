@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 
 enum AppIdentity {
-    static let name = "小浣熊阅读"
+    static let name = "个人书屋"
     static let authorURL = URL(string: "https://github.com/Aminark")!
     static let projectURL = URL(string: "https://github.com/Aminark/legado-ios")!
 }

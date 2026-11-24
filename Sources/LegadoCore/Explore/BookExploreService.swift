@@ -61,6 +61,10 @@ public struct BookExploreService: Sendable {
         guard let template = kind.navigableURL else {
             return failure(source, code: "explore.url", message: "发现分类缺少 URL", rule: kind.title)
         }
+        if source.bookSourceUrl == LocalBookstoreCatalog.sourceURL || template.hasPrefix(LocalBookstoreCatalog.urlPrefix) {
+            let books = LocalBookstoreCatalog.loadCategory(url: template, page: page, source: source)
+            return .init(sourceID: source.id, books: books, diagnostics: [])
+        }
         let rules = resolvedRules(source) ?? .init()
         let listRule = rules.bookList ?? ""
         do {

@@ -54,6 +54,13 @@ struct LegadoApp: App {
                     await readingActivity.load()
                     await rssLibrary.load()
                     await ruleSubscriptions.load()
+                    if !ProcessInfo.processInfo.arguments.contains("-uiDemo") {
+                        await BundledConfigLoader.importIfNeeded(
+                            sourceLibrary: sourceLibrary,
+                            replaceRuleLibrary: replaceRuleLibrary,
+                            rssLibrary: rssLibrary
+                        )
+                    }
                     if UserDefaults.standard.bool(forKey: "auto_refresh") {
                         await bookLibrary.checkForUpdates(sources: sourceLibrary.sources, onlyRead: UserDefaults.standard.bool(forKey: "onlyUpdateRead"))
                     }

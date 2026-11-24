@@ -159,4 +159,20 @@ final class ReplaceRuleLibraryModel: ObservableObject {
         if saveGeneration == generation { saveTask = nil }
         try result.get()
     }
+
+    func importBundledDefaults(_ data: Data) async {
+        guard let incoming = try? importer.decode(data), !incoming.isEmpty else { return }
+        var existingIDs = Set(rules.map(\.id))
+        var existingKeys = Set(rules.map { "\($0.name)\u{0}\($0.pattern)" })
+        var updated = rules
+        for item in incoming {
+            let key = "\(item.name)\u{0}\(item.pattern)"
+            if existingIDs.insert(item.id).inserted && existingKeys.insert(key).inserted {
+                updated.append(item)
+            }
+        }
+        if updated.count != rules.count {
+            try? await saveRules(updated)
+        }
+    }
 }

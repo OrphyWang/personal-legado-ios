@@ -139,6 +139,12 @@
         ED1000000000000000000003 /* EPUBReaderIntegrationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED2000000000000000000003; };
 		C01800000000000000000001 /* ChapterImages.swift in Sources */ = {isa = PBXBuildFile; fileRef = C01700000000000000000001; };
 		C01800000000000000000002 /* ReaderComicView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C01700000000000000000002; };
+		9A0000000000000000000001 /* LocalBookstoreCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9B0000000000000000000001 /* LocalBookstoreCatalog.swift */; };
+		9A0000000000000000000002 /* BundledConfigLoader.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9B0000000000000000000002 /* BundledConfigLoader.swift */; };
+		9A0000000000000000000003 /* bookSources.json in Resources */ = {isa = PBXBuildFile; fileRef = 9B0000000000000000000003 /* bookSources.json */; };
+		9A0000000000000000000004 /* replaceRules.json in Resources */ = {isa = PBXBuildFile; fileRef = 9B0000000000000000000004 /* replaceRules.json */; };
+		9A0000000000000000000005 /* rssSources.json in Resources */ = {isa = PBXBuildFile; fileRef = 9B0000000000000000000005 /* rssSources.json */; };
+		9A0000000000000000000006 /* extraData.json in Resources */ = {isa = PBXBuildFile; fileRef = 9B0000000000000000000006 /* extraData.json */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -273,6 +279,12 @@
         ED2000000000000000000003 /* EPUBReaderIntegrationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/LegadoReaderTests/EPUBReaderIntegrationTests.swift; sourceTree = SOURCE_ROOT; };
 		C01700000000000000000001 /* ChapterImages.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LegadoCore/Book/ChapterImages.swift; sourceTree = SOURCE_ROOT; };
 		C01700000000000000000002 /* ReaderComicView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/Features/Reader/ReaderComicView.swift; sourceTree = SOURCE_ROOT; };
+		9B0000000000000000000001 /* LocalBookstoreCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalBookstoreCatalog.swift; sourceTree = "<group>"; };
+		9B0000000000000000000002 /* BundledConfigLoader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BundledConfigLoader.swift; sourceTree = "<group>"; };
+		9B0000000000000000000003 /* bookSources.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; name = bookSources.json; path = App/Resources/bookSources.json; sourceTree = "<group>"; };
+		9B0000000000000000000004 /* replaceRules.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; name = replaceRules.json; path = App/Resources/replaceRules.json; sourceTree = "<group>"; };
+		9B0000000000000000000005 /* rssSources.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; name = rssSources.json; path = App/Resources/rssSources.json; sourceTree = "<group>"; };
+		9B0000000000000000000006 /* extraData.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; name = extraData.json; path = App/Resources/extraData.json; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -314,6 +326,10 @@
 				C30000000000000000000001 /* LegadoCore */,
 				A20000000000000000000024 /* txtTocRule.json */,
 				A20000000000000000000025 /* httpTTS.json */,
+				9B0000000000000000000003 /* bookSources.json */,
+				9B0000000000000000000004 /* replaceRules.json */,
+				9B0000000000000000000005 /* rssSources.json */,
+				9B0000000000000000000006 /* extraData.json */,
 				D40000000000000000000002 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -338,6 +354,7 @@
 				A30000000000000000000008 /* Activity Feature */,
 				A30000000000000000000009 /* RSS Feature */,
 				A3000000000000000000000A /* TTS Feature */,
+				9B0000000000000000000002 /* BundledConfigLoader.swift */,
 				A20000000000000000000005 /* Info.plist */,
 			);
 			path = App;
@@ -546,6 +563,7 @@
 			isa = PBXGroup;
 			children = (
 				C20000000000000000000016 /* BookExploreService.swift */,
+				9B0000000000000000000001 /* LocalBookstoreCatalog.swift */,
 			);
 			path = Explore;
 			sourceTree = "<group>";
@@ -729,6 +747,10 @@
 				EB1000000000000000000002 /* ZIPFoundation-LICENSE.txt in Resources */,
                 ED1000000000000000000002 /* Readium-LICENSE.txt in Resources */,
 				A1000000000000000000001E /* httpTTS.json in Resources */,
+				9A0000000000000000000003 /* bookSources.json in Resources */,
+				9A0000000000000000000004 /* replaceRules.json in Resources */,
+				9A0000000000000000000005 /* rssSources.json in Resources */,
+				9A0000000000000000000006 /* extraData.json in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -852,6 +874,8 @@
 				C1000000000000000000002B /* RSSReadingPolicy.swift in Sources */,
 				C1000000000000000000002C /* RSSSourceDebugger.swift in Sources */,
 				C1000000000000000000002E /* HttpTTSService.swift in Sources */,
+				9A0000000000000000000001 /* LocalBookstoreCatalog.swift in Sources */,
+				9A0000000000000000000002 /* BundledConfigLoader.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -931,7 +955,7 @@
 				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
 				MARKETING_VERSION = 0.1.16;
 				OTHER_LDFLAGS = "$(inherited) -lsqlite3";
-				PRODUCT_BUNDLE_IDENTIFIER = com.epiboly.legado;
+				PRODUCT_BUNDLE_IDENTIFIER = com.personal.legado;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SUPPORTS_MACCATALYST = NO;
@@ -951,7 +975,7 @@
 				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
 				MARKETING_VERSION = 0.1.16;
 				OTHER_LDFLAGS = "$(inherited) -lsqlite3";
-				PRODUCT_BUNDLE_IDENTIFIER = com.epiboly.legado;
+				PRODUCT_BUNDLE_IDENTIFIER = com.personal.legado;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SUPPORTS_MACCATALYST = NO;

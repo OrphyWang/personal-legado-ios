@@ -467,6 +467,27 @@ final class SourceLibraryModel: ObservableObject {
         )
     }
 
+    func importBundledDefaults(_ data: Data, prependSource: BookSource? = nil) async {
+        do {
+            let result = try await Task.detached(priority: .userInitiated) { [importer] in
+                try importer.inspect(data)
+            }.value
+            var existingIDs = Set(sources.map(\.id))
+            var merged = sources
+            if let prependSource, existingIDs.insert(prependSource.id).inserted {
+                merged.insert(prependSource, at: 0)
+            }
+            for item in result.sources where existingIDs.insert(item.id).inserted {
+                merged.append(item)
+            }
+            if merged.count != sources.count {
+                try await saveSources(merged)
+            }
+        } catch {
+            // Ignore bundled import errors silently on first launch.
+        }
+    }
+
     private func saveSources(_ updated: [BookSource]) async throws {
         sources = updated
         saveGeneration &+= 1
