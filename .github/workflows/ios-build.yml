@@ -10,6 +10,8 @@ on:
 jobs:
   build-ios:
     runs-on: macos-15
+    permissions:
+      contents: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -63,3 +65,13 @@ jobs:
           name: PersonalReader-iOS-IPA
           path: PersonalReader-iOS.ipa
           if-no-files-found: error
+
+      - name: Publish IPA to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="build-${GITHUB_RUN_NUMBER}"
+          gh release create "$TAG" PersonalReader-iOS.ipa \
+            --title "个人书屋 iOS 构建 #${GITHUB_RUN_NUMBER}" \
+            --notes "Commit: ${GITHUB_SHA}" \
+            --prerelease
