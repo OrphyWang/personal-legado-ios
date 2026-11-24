@@ -32,7 +32,7 @@ jobs:
           done
 
       - name: Run LegadoCore tests on macOS
-        run: swift test --disable-sandbox
+        run: swift test --disable-sandbox --no-parallel
 
       - name: Build unsigned iOS device app (.app)
         run: |
