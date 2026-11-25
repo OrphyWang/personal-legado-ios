@@ -158,6 +158,7 @@ final class LiveReadingFlowUITests: XCTestCase {
             "-pageAnim", "0",
             "-themeMode", "1"
         ]
+        let searchStarted = Date()
         app.launch()
         XCTAssertTrue(app.navigationBars["搜索"].waitForExistence(timeout: 30))
 
@@ -167,11 +168,24 @@ final class LiveReadingFlowUITests: XCTestCase {
             "民国武神", "八月飞鹰"
         )).firstMatch
         XCTAssertTrue(targetResult.waitForExistence(timeout: 90), "Expected 民国武神 + 八月飞鹰 in search results")
+        let firstHitSeconds = Date().timeIntervalSince(searchStarted)
 
-        // Give fast sources a moment to settle and merge across the expanded 292-source catalog
+        // Give fast sources a moment to settle and merge across the expanded 285-source catalog
         Thread.sleep(forTimeInterval: 6.0)
-        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "百度图片")).firstMatch.exists)
-        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "海词")).firstMatch.exists)
+        for forbidden in ["百度图片", "海词", "共0条记录", "找到的小说/作者", "全文检索", "搜索结果"] {
+            XCTAssertFalse(
+                app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", forbidden)).firstMatch.exists,
+                "Unexpected junk/placeholder result containing \(forbidden)"
+            )
+            XCTAssertFalse(
+                app.buttons.matching(NSPredicate(format: "label CONTAINS %@", forbidden)).firstMatch.exists,
+                "Unexpected junk/placeholder button containing \(forbidden)"
+            )
+        }
+        let perfLog = XCTAttachment(string: String(format: "launchToFirstHitSeconds=%.2f\n", firstHitSeconds))
+        perfLog.name = "01-search-perf.txt"
+        perfLog.lifetime = .keepAlways
+        add(perfLog)
         attach("01-search-results")
 
         targetResult.tap()

@@ -191,7 +191,10 @@ public struct BookSearchService: Sendable {
                 let ordered = await history.ordered(enabled, preferred: preferredSourceIDs)
                 await withTaskGroup(of: SourceSearchOutcome.self) { group in
                     var complexRunning = 0
-                    let complexLimit = min(concurrency, 4)
+                    let complexLimit = min(concurrency, concurrency > 16 ? 12 : 4)
+                    let perSourceTimeout: TimeInterval = enabled.count > 10 ? 5 : (enabled.count > 1 ? 8 : 30)
+                    let configuredTimeout = ApplicationSettingsStore.shared.settings.timeoutSeconds
+                    let hardDeadline: TimeInterval? = enabled.count > 10 && configuredTimeout == 0 ? perSourceTimeout + 2.0 : nil
                     func isComplex(_ source: BookSource) -> Bool {
                         let template = (source.searchUrl ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
                         return template.hasPrefix("@js:") || template.hasPrefix("<js>") || template.contains("webview") || template.contains("webjs")
@@ -216,8 +219,22 @@ public struct BookSearchService: Sendable {
                             normalIndex += 1
                         }
                         group.addTask {
-                            await search(keyword: keyword, page: page, source: source,
-                                         timeoutLimit: enabled.count > 1 ? 8 : 30)
+                            if let hardDeadline {
+                                await searchWithHardDeadline(
+                                    keyword: keyword,
+                                    page: page,
+                                    source: source,
+                                    timeoutLimit: perSourceTimeout,
+                                    deadline: hardDeadline
+                                )
+                            } else {
+                                await search(
+                                    keyword: keyword,
+                                    page: page,
+                                    source: source,
+                                    timeoutLimit: perSourceTimeout
+                                )
+                            }
                         }
                         return true
                     }
@@ -247,6 +264,30 @@ public struct BookSearchService: Sendable {
         await search(keyword: keyword, page: page, source: source, timeoutLimit: 30)
     }
 
+    private func searchWithHardDeadline(
+        keyword: String,
+        page: Int,
+        source: BookSource,
+        timeoutLimit: TimeInterval,
+        deadline: TimeInterval
+    ) async -> SourceSearchOutcome {
+        await withTaskGroup(of: SourceSearchOutcome?.self) { group in
+            group.addTask {
+                await search(keyword: keyword, page: page, source: source, timeoutLimit: timeoutLimit)
+            }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: UInt64(deadline * 1_000_000_000))
+                return nil
+            }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            if let outcome = first {
+                return outcome
+            }
+            return failure(source, code: "search.timeout", message: "搜索超时")
+        }
+    }
+
     private func search(keyword: String, page: Int, source: BookSource, timeoutLimit: TimeInterval) async -> SourceSearchOutcome {
         guard let template = source.searchUrl else {
             return failure(source, code: "search.configuration", message: "书源缺少搜索地址或规则")
@@ -258,7 +299,8 @@ public struct BookSearchService: Sendable {
                 return try urlBuilder.prepare(template, context: .init(key: keyword, page: page, source: source),
                                               baseURL: URL(string: source.bookSourceUrl), defaultHeaders: headers)
             }
-            if timeoutLimit < 30 { prepared.retry = min(prepared.retry, 1) }
+            if timeoutLimit <= 5 { prepared.retry = 0 }
+            else if timeoutLimit < 30 { prepared.retry = min(prepared.retry, 1) }
             // respondTime is the last measured source-check duration used for
             // sorting. A previously fast response is not a request deadline.
             let timeout = timeoutLimit

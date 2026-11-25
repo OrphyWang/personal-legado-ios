@@ -116,7 +116,7 @@ private final class RuleExecutionThreadPool: @unchecked Sendable {
     private var threads: [Thread] = []
 
     init() {
-        for index in 0..<min(max(ProcessInfo.processInfo.activeProcessorCount, 2), 8) {
+        for index in 0..<min(max(ProcessInfo.processInfo.activeProcessorCount * 2, 4), 12) {
             let thread = Thread { [self] in
                 Thread.current.threadDictionary[Self.marker] = true
                 while true {

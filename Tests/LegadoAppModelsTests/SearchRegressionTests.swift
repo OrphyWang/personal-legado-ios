@@ -112,6 +112,31 @@ struct SearchRegressionTests {
         #expect(model.books.isEmpty)
     }
 
+    @Test func filtersFakeSearchPageHeadingsWithoutDroppingRealBooks() {
+        let fakeTitles = [
+            "搜索\"民国武神，来自仙界\"找到的小说/作者",
+            "民国武神，来自仙界-搜索结果（共0条记录）",
+            "全文检索 关键字：民国武神，来自仙界",
+            "民国武神，来自仙界 搜索结果",
+            "搜索 “ 绝无此书 ” 结果",
+            "enread 提示信息"
+        ]
+        for title in fakeTitles {
+            let fake = SearchBook(bookURL: "https://example.com/search", origin: "s", originName: "S", type: 0, name: title, author: "")
+            #expect(SearchViewModel.isSearchPlaceholder(fake))
+        }
+
+        let validBooks = [
+            SearchBook(bookURL: "https://example.com/b/1", origin: "s", originName: "S", type: 0, name: "民国武神，来自仙界", author: "八月飞鹰"),
+            SearchBook(bookURL: "https://example.com/b/2", origin: "s", originName: "S", type: 0, name: "民国武神，来自仙界", author: ""),
+            SearchBook(bookURL: "https://example.com/b/3", origin: "s", originName: "S", type: 0, name: "搜索者", author: "作者甲"),
+            SearchBook(bookURL: "https://example.com/b/4", origin: "s", originName: "S", type: 0, name: "搜索者", author: "")
+        ]
+        for book in validBooks {
+            #expect(!SearchViewModel.isSearchPlaceholder(book))
+        }
+    }
+
     private func source(_ name: String) -> BookSource {
         var value = BookSource(bookSourceUrl: "https://\(name).example", bookSourceName: name)
         value.searchUrl = "/search?q={{key}}&page={{page}}"

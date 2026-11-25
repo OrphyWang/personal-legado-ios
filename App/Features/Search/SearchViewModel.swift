@@ -114,7 +114,7 @@ final class SearchViewModel: ObservableObject {
                 let enabled = Dictionary(sources.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
                 let now = Date().timeIntervalSince1970 * 1_000
                 let usable = cached.filter { book in
-                    guard let source = enabled[book.origin] else { return false }
+                    guard !Self.isSearchPlaceholder(book), let source = enabled[book.origin] else { return false }
                     let age = now - Double(book.time)
                     return age >= 0 && age < 86_400_000 && source.lastUpdateTime <= book.time
                 }
@@ -129,7 +129,8 @@ final class SearchViewModel: ObservableObject {
                 pendingSourceIDs.remove(outcome.sourceID)
                 completedCount += 1
                 collectedDiagnostics += namedDiagnostics(outcome)
-                for book in outcome.books {
+                let validBooks = outcome.books.filter { !Self.isSearchPlaceholder($0) }
+                for book in validBooks {
                     let identity = BookSearchService.mergeIdentity(for: book)
                     if requestedPage > 1 && !liveIdentities.contains(identity) { foundMoreOnActivePage = true }
                     liveIdentities.insert(identity)
@@ -140,7 +141,7 @@ final class SearchViewModel: ObservableObject {
                     publishResults()
                     lastVisibleUpdate = now
                 }
-                if !outcome.books.isEmpty { try? await searchBookRepository.put(outcome.books) }
+                if !validBooks.isEmpty { try? await searchBookRepository.put(validBooks) }
             }
             guard !Task.isCancelled, generation == searchGeneration else { return }
             publishResults()
@@ -152,13 +153,46 @@ final class SearchViewModel: ObservableObject {
     }
 
     private func publishResults() {
-        let values = accumulator.results(keyword: currentKeyword)
+        let values = accumulator.results(keyword: currentKeyword).filter { !Self.isSearchPlaceholder($0) }
         let visible = currentPrecision ? values.filter { matchesPrecision($0, keyword: currentKeyword) } : values
         if books != visible { books = visible }
         if diagnostics != collectedDiagnostics { diagnostics = collectedDiagnostics }
         if completedSourceCount != completedCount { completedSourceCount = completedCount }
         let cachedOnly = !visible.isEmpty && liveIdentities.isEmpty
         if isShowingCachedResults != cachedOnly { isShowingCachedResults = cachedOnly }
+    }
+
+    static func isSearchPlaceholder(_ book: SearchBook) -> Bool {
+        let name = book.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return true }
+        let author = book.author.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = name.lowercased()
+
+        let alwaysInvalidMarkers = [
+            "共0条记录", "0条记录", "共 0 条", "找到0条", "找到 0 条",
+            "搜索结果为0", "没有找到相关", "未找到相关", "搜不到相关",
+            "找到的小说/作者", "找到的小说", "全文检索", "提示信息",
+            "搜索关键词：", "搜索关键字：", "搜索关键词:", "搜索关键字:"
+        ]
+        if alwaysInvalidMarkers.contains(where: { lower.contains($0) }) {
+            return true
+        }
+
+        if author.isEmpty {
+            let emptyAuthorMarkers = [
+                "搜索结果", "检索结果", "的搜索", "站内搜索",
+                "关键字：", "关键字:", "关键词：", "关键词:",
+                "搜索\"", "搜索“", "搜索'", "搜索：", "搜索:",
+                "搜索 \"", "搜索 “", "结果（共", "结果(共"
+            ]
+            if emptyAuthorMarkers.contains(where: { lower.contains($0) }) {
+                return true
+            }
+            if lower.hasPrefix("搜索") && (lower.contains("结果") || lower.contains("小说") || lower.contains("记录")) {
+                return true
+            }
+        }
+        return false
     }
 
     private func matchesPrecision(_ book: SearchBook, keyword: String) -> Bool {
