@@ -6,7 +6,7 @@ import LegadoCore
 @MainActor
 enum BundledConfigLoader {
     private static let importedVersionKey = "personal_legado.bundled_config_version"
-    private static let currentVersion = 2
+    private static let currentVersion = 3
 
     static func importIfNeeded(
         sourceLibrary: SourceLibraryModel,

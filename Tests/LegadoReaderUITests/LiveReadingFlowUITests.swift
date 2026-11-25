@@ -168,8 +168,8 @@ final class LiveReadingFlowUITests: XCTestCase {
         )).firstMatch
         XCTAssertTrue(targetResult.waitForExistence(timeout: 90), "Expected 民国武神 + 八月飞鹰 in search results")
 
-        // Give fast sources a brief moment to settle and merge
-        Thread.sleep(forTimeInterval: 4.0)
+        // Give fast sources a moment to settle and merge across the expanded 292-source catalog
+        Thread.sleep(forTimeInterval: 6.0)
         XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "百度图片")).firstMatch.exists)
         XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "海词")).firstMatch.exists)
         attach("01-search-results")

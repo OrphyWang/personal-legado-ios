@@ -14,20 +14,21 @@ struct BundledConfigVerificationTests {
     @Test func bundledBookSourcesDecodeCleanlyThroughImporter() throws {
         let data = try Data(contentsOf: resourcesURL.appendingPathComponent("bookSources.json"))
         let result = try BookSourceImporter().inspect(data)
-        #expect(result.sources.count == 46)
+        #expect(result.sources.count == 292)
         #expect(result.rejected.isEmpty)
         for source in result.sources {
             #expect(source.bookSourceType == 0)
             #expect(source.searchUrl?.isEmpty == false)
             #expect(!source.bookSourceName.contains("百度"))
             #expect(!source.bookSourceName.contains("词典"))
+            #expect(!source.bookSourceName.contains("海词"))
         }
     }
 
     @Test func bundledAuxiliaryConfigsDecodeCleanly() throws {
         let replaceData = try Data(contentsOf: resourcesURL.appendingPathComponent("replaceRules.json"))
         let replaceRules = try ReplaceRuleImporter().decode(replaceData)
-        #expect(replaceRules.count == 40)
+        #expect(replaceRules.count == 42)
 
         let rssData = try Data(contentsOf: resourcesURL.appendingPathComponent("rssSources.json"))
         let rssPayload = try RSSSourceImporter().decode(rssData)
