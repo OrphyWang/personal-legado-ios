@@ -1,0 +1,108 @@
+name: Run Cloud iOS Simulator E2E
+
+on:
+  workflow_dispatch:
+
+jobs:
+  sim-e2e:
+    runs-on: macos-15
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Select latest Xcode toolchain
+        run: |
+          LATEST_XCODE=$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$LATEST_XCODE" ]; then
+            sudo xcode-select -s "$LATEST_XCODE/Contents/Developer"
+          fi
+          xcodebuild -version
+
+      - name: Select and boot iPhone Simulator
+        run: |
+          python3 - <<'PY'
+          import json, subprocess, os
+          out = subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "--json"], text=True)
+          data = json.loads(out)["devices"]
+          candidates = []
+          for runtime, devs in data.items():
+              if "iOS" not in runtime:
+                  continue
+              for d in devs:
+                  if d.get("isAvailable") and "iPhone" in d.get("name", ""):
+                      candidates.append((runtime, d["name"], d["udid"]))
+          candidates.sort(reverse=True)
+          assert candidates, "No available iPhone Simulator found"
+          runtime, name, udid = candidates[0]
+          print(f"Selected simulator: {name} ({runtime}) UDID={udid}")
+          with open(os.environ["GITHUB_ENV"], "a") as f:
+              f.write(f"SIM_UDID={udid}\n")
+              f.write(f"SIM_NAME={name}\n")
+              f.write(f"SIM_RUNTIME={runtime}\n")
+          subprocess.run(["xcrun", "simctl", "boot", udid], check=False)
+          subprocess.run(["xcrun", "simctl", "bootstatus", udid, "-b"], check=True)
+          PY
+
+      - name: Run Personal Reader E2E UITest on iPhone Simulator
+        run: |
+          set -o pipefail
+          rm -rf SimResult.xcresult
+          xcodebuild test \
+            -project Legado.xcodeproj \
+            -scheme LegadoPersonalSimE2E \
+            -only-testing:LegadoReaderUITests/LiveReadingFlowUITests/testPersonalBundledSearchAndReadTargetNovel \
+            -destination "platform=iOS Simulator,id=${SIM_UDID}" \
+            -derivedDataPath DerivedData \
+            -resultBundlePath SimResult.xcresult \
+            CODE_SIGNING_ALLOWED=NO 2>&1 | tee xcodebuild-e2e.log
+
+      - name: Export Simulator screenshots and publish to GitHub Release
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p sim_export sim_clean
+          {
+            echo "Simulator: ${SIM_NAME}"
+            echo "Runtime: ${SIM_RUNTIME}"
+            echo "UDID: ${SIM_UDID}"
+            echo "Commit: ${GITHUB_SHA}"
+          } > sim_clean/00-sim-info.txt
+          if [ -f xcodebuild-e2e.log ]; then
+            tail -n 300 xcodebuild-e2e.log > sim_clean/00-xcodebuild-tail.txt
+          fi
+          if [ -d SimResult.xcresult ]; then
+            xcrun xcresulttool export attachments --path SimResult.xcresult --output-path sim_export || true
+            python3 - <<'PY'
+          import json, pathlib, shutil
+          export_dir = pathlib.Path("sim_export")
+          out_dir = pathlib.Path("sim_clean")
+          manifest = export_dir / "manifest.json"
+          copied = 0
+          if manifest.exists():
+              data = json.loads(manifest.read_text(encoding="utf-8"))
+              for entry in data:
+                  for att in entry.get("attachments", []):
+                      src = export_dir / att.get("exportedFileName", "")
+                      if src.is_file():
+                          suggested = att.get("suggestedHumanReadableName", src.name)
+                          safe = "".join(c if c.isalnum() or c in "._-" else "_" for c in suggested)
+                          shutil.copy2(src, out_dir / safe)
+                          copied += 1
+          if copied == 0:
+              for f in export_dir.rglob("*"):
+                  if f.is_file() and f.suffix.lower() in (".png", ".jpg", ".txt"):
+                      shutil.copy2(f, out_dir / f.name)
+                      copied += 1
+          print(f"Exported {copied} attachment files:", sorted(p.name for p in out_dir.iterdir()))
+          PY
+          fi
+          xcrun simctl io "$SIM_UDID" screenshot sim_clean/90-final-sim-screen.png || true
+          cd sim_clean && zip -r ../SimE2E-Screenshots.zip . && cd ..
+          TAG="sim-e2e-${GITHUB_RUN_NUMBER}"
+          gh release create "$TAG" SimE2E-Screenshots.zip \
+            --title "iOS 模拟器 E2E 验收截图 #${GITHUB_RUN_NUMBER}" \
+            --notes "Simulator: ${SIM_NAME} (${SIM_RUNTIME}), Commit: ${GITHUB_SHA}" \
+            --prerelease

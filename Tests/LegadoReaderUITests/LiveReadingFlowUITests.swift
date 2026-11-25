@@ -137,6 +137,84 @@ final class LiveReadingFlowUITests: XCTestCase {
         attach("09-resumed-reading")
     }
 
+    func testPersonalBundledSearchAndReadTargetNovel() throws {
+        guard ProcessInfo.processInfo.environment["LEGADO_PERSONAL_SIM_E2E"] == "1" else {
+            throw XCTSkip("Use the LegadoPersonalSimE2E scheme for cloud simulator verification")
+        }
+        continueAfterFailure = false
+        defer {
+            if (testRun?.failureCount ?? 0) > 0 {
+                attach("99-failure-screen")
+                let tree = XCTAttachment(string: app.debugDescription)
+                tree.name = "99-failure-accessibility-tree.txt"
+                tree.lifetime = .keepAlways
+                add(tree)
+            }
+        }
+
+        app.launchArguments = [
+            "-uiDemoTab", "search",
+            "-uiAutomationSearch", "民国武神，来自仙界",
+            "-pageAnim", "0",
+            "-themeMode", "1"
+        ]
+        app.launch()
+        XCTAssertTrue(app.navigationBars["搜索"].waitForExistence(timeout: 30))
+
+        // Wait for our bundled pure-novel sources to match 民国武神 + 八月飞鹰
+        let targetResult = app.buttons.matching(NSPredicate(
+            format: "label CONTAINS %@ AND label CONTAINS %@",
+            "民国武神", "八月飞鹰"
+        )).firstMatch
+        XCTAssertTrue(targetResult.waitForExistence(timeout: 90), "Expected 民国武神 + 八月飞鹰 in search results")
+
+        // Give fast sources a brief moment to settle and merge
+        Thread.sleep(forTimeInterval: 4.0)
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "百度图片")).firstMatch.exists)
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "海词")).firstMatch.exists)
+        attach("01-search-results")
+
+        targetResult.tap()
+        XCTAssertTrue(app.navigationBars["书籍详情"].waitForExistence(timeout: 15))
+        let startButton = app.buttons.matching(NSPredicate(format: "label IN %@", ["开始阅读", "继续阅读"])).firstMatch
+        waitUntil("Book detail and TOC loaded", timeout: 90) {
+            startButton.exists && startButton.isEnabled
+        }
+        attach("02-book-detail")
+
+        startButton.tap()
+        let body = app.textViews["reader.text"]
+        waitUntil("Readable novel chapter body", timeout: 90) {
+            guard body.exists, body.isHittable else { return false }
+            let text = body.value as? String ?? ""
+            return text.count > 200
+        }
+        let chapterText = body.value as? String ?? ""
+        let excerpt = XCTAttachment(string: String(chapterText.prefix(1000)))
+        excerpt.name = "03-chapter-excerpt.txt"
+        excerpt.lifetime = .keepAlways
+        add(excerpt)
+        attach("03-reading-chapter")
+
+        showReaderMenu()
+        let activeSource = (app.buttons["reader.changeSource"].value as? String) ?? "(unknown)"
+        let meta = XCTAttachment(string: "activeSource=\(activeSource)\nchapterLength=\(chapterText.count)\n")
+        meta.name = "04-reader-meta.txt"
+        meta.lifetime = .keepAlways
+        add(meta)
+        attach("04-reader-menu")
+
+        app.buttons["返回"].tap()
+        if app.navigationBars["书籍详情"].waitForExistence(timeout: 10) {
+            app.navigationBars["书籍详情"].buttons.element(boundBy: 0).tap()
+        }
+        if app.tabBars.buttons["发现"].waitForExistence(timeout: 10) {
+            app.tabBars.buttons["发现"].tap()
+            Thread.sleep(forTimeInterval: 2.0)
+            attach("05-explore-bookstore")
+        }
+    }
+
     private func selectSearchSource(_ sourceID: String) {
         app.buttons["搜索选项"].tap()
         if app.buttons["停止搜索"].exists {
