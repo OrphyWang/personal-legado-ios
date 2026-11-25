@@ -14,8 +14,14 @@ struct BundledConfigVerificationTests {
     @Test func bundledBookSourcesDecodeCleanlyThroughImporter() throws {
         let data = try Data(contentsOf: resourcesURL.appendingPathComponent("bookSources.json"))
         let result = try BookSourceImporter().inspect(data)
-        #expect(result.sources.count == 404)
+        #expect(result.sources.count == 46)
         #expect(result.rejected.isEmpty)
+        for source in result.sources {
+            #expect(source.bookSourceType == 0)
+            #expect(source.searchUrl?.isEmpty == false)
+            #expect(!source.bookSourceName.contains("百度"))
+            #expect(!source.bookSourceName.contains("词典"))
+        }
     }
 
     @Test func bundledAuxiliaryConfigsDecodeCleanly() throws {

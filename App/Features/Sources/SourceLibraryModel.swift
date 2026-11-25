@@ -488,6 +488,27 @@ final class SourceLibraryModel: ObservableObject {
         }
     }
 
+    func replaceBundledDefaults(_ data: Data, prependSource: BookSource? = nil) async {
+        do {
+            let result = try await Task.detached(priority: .userInitiated) { [importer] in
+                try importer.inspect(data)
+            }.value
+            var seenIDs = Set<String>()
+            var refreshed: [BookSource] = []
+            if let prependSource, seenIDs.insert(prependSource.id).inserted {
+                refreshed.append(prependSource)
+            }
+            for item in result.sources where seenIDs.insert(item.id).inserted {
+                refreshed.append(item)
+            }
+            if !refreshed.isEmpty {
+                try await saveSources(refreshed)
+            }
+        } catch {
+            // Ignore bundled refresh errors silently on startup.
+        }
+    }
+
     private func saveSources(_ updated: [BookSource]) async throws {
         sources = updated
         saveGeneration &+= 1

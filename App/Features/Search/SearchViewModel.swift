@@ -153,16 +153,32 @@ final class SearchViewModel: ObservableObject {
 
     private func publishResults() {
         let values = accumulator.results(keyword: currentKeyword)
-        let visible = currentPrecision ? values.filter {
-            $0.name.localizedCaseInsensitiveContains(currentKeyword)
-                || $0.author.localizedCaseInsensitiveContains(currentKeyword)
-                || $0.kind?.localizedCaseInsensitiveContains(currentKeyword) == true
-        } : values
+        let visible = currentPrecision ? values.filter { matchesPrecision($0, keyword: currentKeyword) } : values
         if books != visible { books = visible }
         if diagnostics != collectedDiagnostics { diagnostics = collectedDiagnostics }
         if completedSourceCount != completedCount { completedSourceCount = completedCount }
         let cachedOnly = !visible.isEmpty && liveIdentities.isEmpty
         if isShowingCachedResults != cachedOnly { isShowingCachedResults = cachedOnly }
+    }
+
+    private func matchesPrecision(_ book: SearchBook, keyword: String) -> Bool {
+        if book.name.localizedCaseInsensitiveContains(keyword)
+            || book.author.localizedCaseInsensitiveContains(keyword)
+            || book.kind?.localizedCaseInsensitiveContains(keyword) == true {
+            return true
+        }
+        let normalizedKeyword = normalizedPrecisionToken(keyword)
+        guard !normalizedKeyword.isEmpty else { return false }
+        return normalizedPrecisionToken(book.name).contains(normalizedKeyword)
+            || normalizedPrecisionToken(book.author).contains(normalizedKeyword)
+    }
+
+    private func normalizedPrecisionToken(_ value: String) -> String {
+        String(value.lowercased().unicodeScalars.filter {
+            !CharacterSet.whitespacesAndNewlines.contains($0)
+                && !CharacterSet.punctuationCharacters.contains($0)
+                && !CharacterSet.symbols.contains($0)
+        })
     }
 
     func loadMore() {

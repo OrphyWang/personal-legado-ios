@@ -1001,7 +1001,7 @@ struct SearchView: View {
     @State private var didStartInitialSearch = false
     @State private var searchIsPresented = false
     @State private var visibleResultIDs = Set<String>()
-    @AppStorage("precisionSearch") private var precisionSearch = false
+    @AppStorage("precisionSearch") private var precisionSearch = true
 
     init(fixedSource: BookSource? = nil, initialKeyword: String = "") {
         self.fixedSource = fixedSource

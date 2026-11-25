@@ -6,7 +6,7 @@ import LegadoCore
 @MainActor
 enum BundledConfigLoader {
     private static let importedVersionKey = "personal_legado.bundled_config_version"
-    private static let currentVersion = 1
+    private static let currentVersion = 2
 
     static func importIfNeeded(
         sourceLibrary: SourceLibraryModel,
@@ -15,13 +15,18 @@ enum BundledConfigLoader {
         bundle: Bundle = .main,
         defaults: UserDefaults = .standard
     ) async {
-        guard defaults.integer(forKey: importedVersionKey) < currentVersion else { return }
+        let installedVersion = defaults.integer(forKey: importedVersionKey)
+        guard installedVersion < currentVersion else { return }
 
         let bookSourcesData = loadResourceData(name: "bookSources", ext: "json", bundle: bundle) ?? Data("[]".utf8)
-        await sourceLibrary.importBundledDefaults(
+        // v2 replaces v1's unpurged mixed sources (e.g. Baidu/Dict/VIP) with verified pure-novel sources.
+        await sourceLibrary.replaceBundledDefaults(
             bookSourcesData,
             prependSource: LocalBookstoreCatalog.createBookSource()
         )
+        if installedVersion < 2 {
+            defaults.set(true, forKey: "precisionSearch")
+        }
 
         if let replaceData = loadResourceData(name: "replaceRules", ext: "json", bundle: bundle) {
             await replaceRuleLibrary.importBundledDefaults(replaceData)
