@@ -402,7 +402,7 @@ struct RecommendationCatalogTests {
         let transport = SamePageVerifyTransport()
         var source = BookSource(bookSourceUrl: "https://samepage.example", bookSourceName: "同页源")
         source.enabled = true
-        source.ruleBookInfo = .init(name: "$.name", author: "$.author", intro: "$.intro", wordCount: "$.words", tocUrl: "$.tocUrl")
+        source.ruleBookInfo = .init(name: "$.name", author: "$.author", intro: "$.intro", tocUrl: "$.tocUrl", wordCount: "$.words")
         source.ruleToc = .init(chapterList: "$.chapters", chapterName: "$.title", chapterUrl: "$.url")
 
         let searchBook = SearchBook(
