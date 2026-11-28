@@ -14,30 +14,47 @@ struct RecommendationViewModelTests {
         let transport = CountingRecommendationTransport()
         let service = BookExploreService(transport: transport, networkPolicy: .init())
         let aggregator = RecommendationAggregator(exploreService: service, maxConcurrent: 4, perSourceTimeout: 3, hardDeadline: 5)
+        let verifier = RecommendationSourceVerifier(
+            bookService: NetworkBookService(transport: transport, networkPolicy: .init(), timeoutCap: 4),
+            searchService: BookSearchService(transport: transport, networkPolicy: .init()),
+            maxConcurrent: 2,
+            maxFallbackSearchSources: 0
+        )
 
         var sourceA = BookSource(bookSourceUrl: "https://rec-a.example", bookSourceName: "源A")
         sourceA.enabled = true
         sourceA.enabledExplore = true
         sourceA.exploreUrl = "纯爱::/pure"
         sourceA.ruleExplore = .init(bookList: "$.books", name: "$.name", author: "$.author", bookUrl: "$.url")
+        sourceA.ruleBookInfo = .init(name: "$.name", author: "$.author")
+        sourceA.ruleToc = .init(chapterList: "$.chapters", chapterName: "$.title", chapterUrl: "$.url")
         sourceA.customOrder = 1
 
-        let vm = RecommendationViewModel(store: store, aggregator: aggregator)
+        let vm = RecommendationViewModel(store: store, aggregator: aggregator, verifier: verifier)
         vm.loadCachedIndexIfNeeded()
         vm.loadCachedSnapshot(for: .danmei)
         #expect(await transport.callCount() == 0)
         #expect(vm.snapshot(for: .danmei) == nil)
 
-        // Manual refresh triggers network and persists snapshot
+        // Manual refresh triggers explore + TOC verification, keeps verified 长相思 and discards empty-TOC 无源空壳书
         vm.updateCategory(.danmei, sources: [sourceA])
         try await waitUntil { !vm.isUpdating }
-        #expect(await transport.callCount() == 1)
+        #expect(await transport.callCount() >= 2)
         #expect(vm.snapshot(for: .danmei)?.books.map(\.name) == ["长相思"])
+        #expect(vm.verifyDiscarded == 1)
+        // Verified book is immediately cached for 0-second instant open
+        let verifiedBook = try #require(vm.snapshot(for: .danmei)?.books.first)
+        if case .preloaded(_, _, let chapters) = vm.openingPlan(for: verifiedBook, in: [sourceA]) {
+            #expect(chapters.count == 1)
+        } else {
+            Issue.record("Expected verified recommendation book to open via instant .preloaded plan")
+        }
 
         // New VM instance reads saved snapshot without triggering network
-        let reloadedVM = RecommendationViewModel(store: store, aggregator: aggregator)
+        let callsAfterFirstUpdate = await transport.callCount()
+        let reloadedVM = RecommendationViewModel(store: store, aggregator: aggregator, verifier: verifier)
         reloadedVM.loadCachedSnapshot(for: .danmei)
-        #expect(await transport.callCount() == 1)
+        #expect(await transport.callCount() == callsAfterFirstUpdate)
         #expect(reloadedVM.snapshot(for: .danmei)?.books.map(\.name) == ["长相思"])
 
         // When next manual refresh fails/returns empty, existing cached snapshot stays intact
@@ -57,15 +74,23 @@ struct RecommendationViewModelTests {
         let transport = PaginatedRecommendationTransport()
         let service = BookExploreService(transport: transport, networkPolicy: .init())
         let aggregator = RecommendationAggregator(exploreService: service, maxConcurrent: 4, perSourceTimeout: 3, hardDeadline: 5)
+        let verifier = RecommendationSourceVerifier(
+            bookService: NetworkBookService(transport: transport, networkPolicy: .init(), timeoutCap: 4),
+            searchService: BookSearchService(transport: transport, networkPolicy: .init()),
+            maxConcurrent: 2,
+            maxFallbackSearchSources: 0
+        )
 
         var source = BookSource(bookSourceUrl: "https://page-test.example", bookSourceName: "分页源")
         source.enabled = true
         source.enabledExplore = true
         source.exploreUrl = "仙侠::/xianxia?p={{page}}"
         source.ruleExplore = .init(bookList: "$.books", name: "$.name", author: "$.author", bookUrl: "$.url")
+        source.ruleBookInfo = .init(name: "$.name", author: "$.author")
+        source.ruleToc = .init(chapterList: "$.chapters", chapterName: "$.title", chapterUrl: "$.url")
         source.customOrder = 1
 
-        let vm = RecommendationViewModel(store: store, aggregator: aggregator)
+        let vm = RecommendationViewModel(store: store, aggregator: aggregator, verifier: verifier)
         #expect(vm.paginatedSourceCount(for: .xianxia, in: [source]) == 1)
 
         // Page 1 fetch
@@ -74,7 +99,7 @@ struct RecommendationViewModelTests {
         #expect(vm.snapshot(for: .xianxia)?.currentPage == 1)
         #expect(vm.snapshot(for: .xianxia)?.books.map(\.name) == ["第一页古书"])
 
-        // Dig Page 2 merges new book and marks it as latestBatchBookIDs
+        // Dig Page 2 merges new verified book and marks it as latestBatchBookIDs
         vm.digNextPage(for: .xianxia, sources: [source])
         try await waitUntil { !vm.isUpdating }
         let snap2 = try #require(vm.snapshot(for: .xianxia))
@@ -93,12 +118,55 @@ struct RecommendationViewModelTests {
         vm.markBooksAsSeen([page2Book])
         vm.setHideShelfBooks(false)
 
-        let reloaded = RecommendationViewModel(store: store, aggregator: aggregator)
+        let reloaded = RecommendationViewModel(store: store, aggregator: aggregator, verifier: verifier)
         reloaded.loadCachedSnapshot(for: .xianxia)
         #expect(reloaded.snapshot(for: .xianxia)?.currentPage == 2)
         #expect(reloaded.userState.dismissedBooks.count == 1)
         #expect(reloaded.userState.seenBookIDs.contains(page2Book.id))
         #expect(reloaded.userState.hideShelfBooks == false)
+
+        // Marking a book unavailable immediately removes it from the snapshot and persisted disk cache
+        reloaded.markBookUnavailable(bookID: page2Book.id, inCategoryID: RecommendationCategory.xianxia.id)
+        #expect(reloaded.snapshot(for: .xianxia)?.books.map(\.name) == ["第一页古书"])
+        #expect(store.loadSnapshot(categoryID: RecommendationCategory.xianxia.id)?.books.map(\.name) == ["第一页古书"])
+    }
+
+    @Test func cancellingStreamingVerificationPreservesAlreadyVerifiedBooks() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("RecVMCancelTests-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = RecommendationSnapshotStore(directoryURL: dir)
+        let transport = SlowStreamingTransport()
+        let service = BookExploreService(transport: transport, networkPolicy: .init())
+        let aggregator = RecommendationAggregator(exploreService: service, maxConcurrent: 2, perSourceTimeout: 3, hardDeadline: 5)
+        let verifier = RecommendationSourceVerifier(
+            bookService: NetworkBookService(transport: transport, networkPolicy: .init(), timeoutCap: 4),
+            searchService: BookSearchService(transport: transport, networkPolicy: .init()),
+            maxConcurrent: 1,
+            maxPerHost: 1,
+            maxFallbackSearchSources: 0
+        )
+
+        var source = BookSource(bookSourceUrl: "https://stream.example", bookSourceName: "流式源")
+        source.enabled = true
+        source.enabledExplore = true
+        source.exploreUrl = "玄幻::/xuanhuan"
+        source.ruleExplore = .init(bookList: "$.books", name: "$.name", author: "$.author", bookUrl: "$.url")
+        source.ruleBookInfo = .init(name: "$.name", author: "$.author")
+        source.ruleToc = .init(chapterList: "$.chapters", chapterName: "$.title", chapterUrl: "$.url")
+
+        let vm = RecommendationViewModel(store: store, aggregator: aggregator, verifier: verifier)
+        vm.updateCategory(.xuanhuan, sources: [source])
+        // Wait until at least 1 verified book has streamed into the snapshot while verification is still running
+        try await waitUntil { (vm.snapshot(for: .xuanhuan)?.books.count ?? 0) >= 1 }
+        vm.cancelUpdate()
+        try await waitUntil { !vm.isUpdating }
+
+        let saved = try #require(store.loadSnapshot(categoryID: RecommendationCategory.xuanhuan.id))
+        #expect(saved.books.count >= 1)
+        #expect(saved.books.count < 4)
+        #expect(vm.noticeMessage?.contains("已停止更新") == true)
     }
 
     @Test func resolvedOriginAndSourceHealthEnableInstantReopenAndDemoteBrokenSources() throws {
@@ -200,7 +268,11 @@ private actor PaginatedRecommendationTransport: HTTPTransport {
     func data(for request: URLRequest) async throws -> HTTPResponse {
         let urlStr = request.url?.absoluteString ?? ""
         let json: String
-        if urlStr.contains("p=2") {
+        if urlStr.contains("/b/1") {
+            json = #"{"name":"第一页古书","author":"甲","chapters":[{"title":"第一章","url":"/c/1"}]}"#
+        } else if urlStr.contains("/b/2") {
+            json = #"{"name":"第二页新书","author":"乙","chapters":[{"title":"第一章","url":"/c/2"}]}"#
+        } else if urlStr.contains("p=2") {
             json = #"{"books":[{"name":"第一页古书","author":"甲","url":"/b/1"},{"name":"第二页新书","author":"乙","url":"/b/2"}]}"#
         } else {
             json = #"{"books":[{"name":"第一页古书","author":"甲","url":"/b/1"}]}"#
@@ -221,7 +293,32 @@ private actor CountingRecommendationTransport: HTTPTransport {
         if failAll {
             throw URLError(.notConnectedToInternet)
         }
-        let json = #"{"books":[{"name":"长相思","author":"桐华","url":"/book/1"}]}"#
+        let urlStr = request.url?.absoluteString ?? ""
+        let json: String
+        if urlStr.contains("/book/1") {
+            json = #"{"name":"长相思","author":"桐华","chapters":[{"title":"第一章 人生若只如初见","url":"/c/1"}]}"#
+        } else if urlStr.contains("/book/empty") {
+            json = #"{"name":"无源空壳书","author":"路人","chapters":[]}"#
+        } else {
+            json = #"{"books":[{"name":"长相思","author":"桐华","url":"/book/1"},{"name":"无源空壳书","author":"路人","url":"/book/empty"}]}"#
+        }
+        return .init(data: Data(json.utf8), statusCode: 200, headers: [:], finalURL: request.url!)
+    }
+}
+
+private actor SlowStreamingTransport: HTTPTransport {
+    func data(for request: URLRequest) async throws -> HTTPResponse {
+        let urlStr = request.url?.absoluteString ?? ""
+        if urlStr.contains("/xuanhuan") {
+            let json = #"{"books":[{"name":"流书一","author":"甲","url":"/s/1"},{"name":"流书二","author":"乙","url":"/s/2"},{"name":"流书三","author":"丙","url":"/s/3"},{"name":"流书四","author":"丁","url":"/s/4"}]}"#
+            return .init(data: Data(json.utf8), statusCode: 200, headers: [:], finalURL: request.url!)
+        }
+        if urlStr.contains("/s/1") {
+            let json = #"{"name":"流书一","author":"甲","chapters":[{"title":"第一章","url":"/c/1"}]}"#
+            return .init(data: Data(json.utf8), statusCode: 200, headers: [:], finalURL: request.url!)
+        }
+        try await Task.sleep(for: .milliseconds(800))
+        let json = #"{"name":"流书慢","author":"乙","chapters":[{"title":"第一章","url":"/c/2"}]}"#
         return .init(data: Data(json.utf8), statusCode: 200, headers: [:], finalURL: request.url!)
     }
 }

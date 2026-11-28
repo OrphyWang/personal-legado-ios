@@ -10,6 +10,7 @@ struct ExploreView: View {
     @EnvironmentObject private var recommendations: RecommendationViewModel
     @Environment(\.colorScheme) private var colorScheme
     @State private var mode: Mode = .recommendations
+    @State private var selectedRecommendationCategory: RecommendationCategory?
 
     private var sources: [BookSource] {
         sourceLibrary.sources
@@ -28,9 +29,11 @@ struct ExploreView: View {
                     .padding(.horizontal, 20)
                     .padding(.bottom, 16)
                 if mode == .recommendations {
-                    RecommendationHomeSection()
-                        .padding(.horizontal, 20)
-                        .padding(.bottom, 28)
+                    RecommendationHomeSection { category in
+                        selectedRecommendationCategory = category
+                    }
+                    .padding(.horizontal, 20)
+                    .padding(.bottom, 28)
                 } else {
                     VStack(spacing: 0) {
                         introduction
@@ -71,6 +74,14 @@ struct ExploreView: View {
                 }
         }
         .navigationBarHidden(true)
+        .readingNavigationDestination(isPresented: Binding(
+            get: { selectedRecommendationCategory != nil },
+            set: { if !$0 { selectedRecommendationCategory = nil } }
+        )) {
+            if let category = selectedRecommendationCategory {
+                RecommendationCategoryDetailView(category: category)
+            }
+        }
     }
 
     private var modeSwitcher: some View {

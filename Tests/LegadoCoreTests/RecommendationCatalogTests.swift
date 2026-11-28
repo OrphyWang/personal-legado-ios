@@ -397,6 +397,197 @@ struct RecommendationCatalogTests {
         #expect(jjOnly.jinjiangCount == 2)
         #expect(jjOnly.items.count == 2)
     }
+
+    @Test func samePageDetailAndChaptersReusesHTTPResponseWithoutSecondRequest() async {
+        let transport = SamePageVerifyTransport()
+        var source = BookSource(bookSourceUrl: "https://samepage.example", bookSourceName: "同页源")
+        source.enabled = true
+        source.ruleBookInfo = .init(name: "$.name", author: "$.author", intro: "$.intro", wordCount: "$.words", tocUrl: "$.tocUrl")
+        source.ruleToc = .init(chapterList: "$.chapters", chapterName: "$.title", chapterUrl: "$.url")
+
+        let searchBook = SearchBook(
+            bookURL: "https://samepage.example/book/1",
+            origin: source.bookSourceUrl,
+            originName: source.bookSourceName,
+            type: 0,
+            name: "一念永恒",
+            author: "耳根"
+        )
+        let service = NetworkBookService(transport: transport, networkPolicy: .init(), timeoutCap: 4.5)
+        let report = await service.loadDetailAndChapters(searchBook: searchBook, source: source, maxTocPages: 1)
+
+        #expect(report.hasReadableChapters == true)
+        #expect(report.chapters.count == 2)
+        #expect(report.isCompleteTOC == true)
+        #expect(report.book.wordCount == "368万字")
+        #expect(await transport.callCount() == 1)
+    }
+
+    @Test func sourceVerifierKeepsValidDiscardsBrokenFallsBackAndTripsDeadSource() async throws {
+        let transport = VerifierTestTransport()
+        let bookService = NetworkBookService(transport: transport, networkPolicy: .init(), timeoutCap: 4.5)
+        let searchService = BookSearchService(transport: transport, networkPolicy: .init())
+        let verifier = RecommendationSourceVerifier(
+            bookService: bookService,
+            searchService: searchService,
+            maxConcurrent: 1,
+            maxPerHost: 2,
+            maxConcurrentFallbackSearches: 1,
+            maxKnownOriginsPerBook: 4,
+            maxFallbackSearchSources: 5,
+            probeHardDeadline: 5.0,
+            fallbackHardDeadline: 6.0,
+            cacheTTL: 3600
+        )
+
+        var deadSource = BookSource(bookSourceUrl: "https://dead.example", bookSourceName: "死目录源")
+        deadSource.enabled = true
+        deadSource.customOrder = 1
+        deadSource.ruleBookInfo = .init(name: "$.name", author: "$.author")
+        deadSource.ruleToc = .init(chapterList: "$.chapters", chapterName: "$.title", chapterUrl: "$.url")
+
+        var goodSource = BookSource(bookSourceUrl: "https://good.example", bookSourceName: "可用好源")
+        goodSource.enabled = true
+        goodSource.customOrder = 2
+        goodSource.ruleBookInfo = .init(name: "$.name", author: "$.author", intro: "$.intro", wordCount: "$.words")
+        goodSource.ruleToc = .init(chapterList: "$.chapters", chapterName: "$.title", chapterUrl: "$.url")
+
+        var searchSource = BookSource(bookSourceUrl: "https://search.example", bookSourceName: "快搜活源")
+        searchSource.enabled = true
+        searchSource.customOrder = 3
+        searchSource.searchUrl = "/search?q={{key}}"
+        searchSource.ruleSearch = .init(bookList: "$.results", name: "$.name", author: "$.author", bookUrl: "$.url")
+        searchSource.ruleBookInfo = .init(name: "$.name", author: "$.author", intro: "$.intro")
+        searchSource.ruleToc = .init(chapterList: "$.chapters", chapterName: "$.title", chapterUrl: "$.url")
+
+        let dead1 = RecommendationOrigin(sourceURL: deadSource.bookSourceUrl, sourceName: deadSource.bookSourceName, bookURL: "https://dead.example/b/1", kindTitle: "纯爱")
+        let dead2 = RecommendationOrigin(sourceURL: deadSource.bookSourceUrl, sourceName: deadSource.bookSourceName, bookURL: "https://dead.example/b/2", kindTitle: "纯爱")
+        let dead3 = RecommendationOrigin(sourceURL: deadSource.bookSourceUrl, sourceName: deadSource.bookSourceName, bookURL: "https://dead.example/b/3", kindTitle: "纯爱")
+        let good1 = RecommendationOrigin(sourceURL: goodSource.bookSourceUrl, sourceName: goodSource.bookSourceName, bookURL: "https://good.example/b/1", kindTitle: "纯爱")
+        let goodFallback = RecommendationOrigin(sourceURL: goodSource.bookSourceUrl, sourceName: goodSource.bookSourceName, bookURL: "https://good.example/b/fallback", kindTitle: "纯爱")
+        let jjMatchOrigin = RecommendationOrigin(sourceURL: JinjiangRankingProvider.virtualSourceURL, sourceName: JinjiangRankingProvider.virtualSourceName, bookURL: "https://www.jjwxc.net/onebook.php?novelid=100", kindTitle: "晋江纯爱")
+        let jjMissingOrigin = RecommendationOrigin(sourceURL: JinjiangRankingProvider.virtualSourceURL, sourceName: JinjiangRankingProvider.virtualSourceName, bookURL: "https://www.jjwxc.net/onebook.php?novelid=999", kindTitle: "晋江纯爱")
+
+        let candidates: [RecommendedBook] = [
+            RecommendedBook(id: RecommendationAggregator.canonicalBookKey(name: "死书一", author: "甲"), name: "死书一", author: "甲", primaryOrigin: dead1, candidateOrigins: [dead1]),
+            RecommendedBook(id: RecommendationAggregator.canonicalBookKey(name: "死书二", author: "乙"), name: "死书二", author: "乙", primaryOrigin: dead2, candidateOrigins: [dead2]),
+            RecommendedBook(id: RecommendationAggregator.canonicalBookKey(name: "死书三", author: "丙"), name: "死书三", author: "丙", primaryOrigin: dead3, candidateOrigins: [dead3]),
+            RecommendedBook(id: RecommendationAggregator.canonicalBookKey(name: "好书一", author: "丁"), name: "好书一", author: "丁", primaryOrigin: good1, candidateOrigins: [good1]),
+            RecommendedBook(id: RecommendationAggregator.canonicalBookKey(name: "换源书", author: "戊"), name: "换源书", author: "戊", primaryOrigin: dead1, candidateOrigins: [dead1, goodFallback]),
+            RecommendedBook(id: RecommendationAggregator.canonicalBookKey(name: "天官赐福", author: "墨香铜臭"), name: "天官赐福", author: "墨香铜臭", isJinjiangRanked: true, primaryOrigin: jjMatchOrigin, candidateOrigins: [jjMatchOrigin]),
+            RecommendedBook(id: RecommendationAggregator.canonicalBookKey(name: "谁教你这么当狼的", author: "顾曲澜汐"), name: "谁教你这么当狼的", author: "顾曲澜汐", isJinjiangRanked: true, primaryOrigin: jjMissingOrigin, candidateOrigins: [jjMissingOrigin])
+        ]
+
+        var verified: [VerifiedRecommendationBook] = []
+        var discarded: [String] = []
+        var lastProgress: RecommendationVerificationProgress?
+        for await event in verifier.verifyBooksStream(
+            categoryID: RecommendationCategory.danmei.id,
+            candidates: candidates,
+            sources: [deadSource, goodSource, searchSource]
+        ) {
+            switch event {
+            case .verified(let item):
+                verified.append(item)
+            case .discarded(let bookID, _):
+                discarded.append(bookID)
+            case .progress(let progress):
+                lastProgress = progress
+            }
+        }
+
+        let verifiedNames = Set(verified.map(\.recommendedBook.name))
+        #expect(verifiedNames == ["好书一", "换源书", "天官赐福"])
+        #expect(discarded.count == 4)
+        #expect(lastProgress?.trippedSources == 1)
+        // Circuit breaker tripped dead.example after 2 failures, so dead/b/3 was never requested
+        #expect(await transport.deadHostCalls() == 2)
+
+        let tgcf = try #require(verified.first { $0.recommendedBook.name == "天官赐福" })
+        #expect(tgcf.recommendedBook.isJinjiangRanked == true)
+        #expect(tgcf.recommendedBook.primaryOrigin.sourceURL == searchSource.bookSourceUrl)
+        #expect(tgcf.chapters.count == 2)
+
+        let goodVerified = try #require(verified.first { $0.recommendedBook.name == "好书一" })
+        #expect(goodVerified.recommendedBook.wordCount == "125万字")
+        #expect(goodVerified.isCompleteTOC == true)
+    }
+}
+
+private actor SamePageVerifyTransport: HTTPTransport {
+    private var calls = 0
+
+    func callCount() -> Int { calls }
+
+    func data(for request: URLRequest) async throws -> HTTPResponse {
+        calls += 1
+        let json = """
+        {
+          "name": "一念永恒",
+          "author": "耳根",
+          "intro": "一念成沧海，一念化桑田，精彩修真大作。",
+          "words": "368万字",
+          "tocUrl": "https://samepage.example/book/1",
+          "chapters": [
+            {"title": "第一章 他叫白小纯", "url": "https://samepage.example/c/1"},
+            {"title": "第二章 火灶房", "url": "https://samepage.example/c/2"}
+          ]
+        }
+        """
+        return .init(data: Data(json.utf8), statusCode: 200, headers: [:], finalURL: request.url!)
+    }
+}
+
+private actor VerifierTestTransport: HTTPTransport {
+    private var deadCalls = 0
+
+    func deadHostCalls() -> Int { deadCalls }
+
+    func data(for request: URLRequest) async throws -> HTTPResponse {
+        let url = request.url!.absoluteString
+        if url.contains("dead.example") {
+            deadCalls += 1
+            let empty = #"{"name":"死书","author":"甲","chapters":[]}"#
+            return .init(data: Data(empty.utf8), statusCode: 200, headers: [:], finalURL: request.url!)
+        }
+        if url.contains("good.example") {
+            let ok = """
+            {
+              "name": "好书",
+              "author": "丁",
+              "intro": "这是一本经过真实目录验证的优质小说简介。",
+              "words": "1250000",
+              "chapters": [
+                {"title": "第一章 开端", "url": "https://good.example/c/1"},
+                {"title": "第二章 进阶", "url": "https://good.example/c/2"}
+              ]
+            }
+            """
+            return .init(data: Data(ok.utf8), statusCode: 200, headers: [:], finalURL: request.url!)
+        }
+        if url.contains("search.example/search") {
+            if url.removingPercentEncoding?.contains("天官赐福") == true {
+                let found = #"{"results":[{"name":"天官赐福","author":"墨香铜臭","url":"https://search.example/b/tgcf"}]}"#
+                return .init(data: Data(found.utf8), statusCode: 200, headers: [:], finalURL: request.url!)
+            }
+            return .init(data: Data(#"{"results":[]}"#.utf8), statusCode: 200, headers: [:], finalURL: request.url!)
+        }
+        if url.contains("search.example/b/tgcf") {
+            let tgcf = """
+            {
+              "name": "天官赐福",
+              "author": "墨香铜臭",
+              "intro": "为你，所向披靡！全本免费可阅读。",
+              "chapters": [
+                {"title": "第一章 太子殿下", "url": "https://search.example/c/1"},
+                {"title": "第二章 与君山", "url": "https://search.example/c/2"}
+              ]
+            }
+            """
+            return .init(data: Data(tgcf.utf8), statusCode: 200, headers: [:], finalURL: request.url!)
+        }
+        throw URLError(.fileDoesNotExist)
+    }
 }
 
 private extension RecommendationTaxonomy {

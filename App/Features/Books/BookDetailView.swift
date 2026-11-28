@@ -20,7 +20,8 @@ struct BookDetailView: View {
         timeoutCap: TimeInterval? = nil,
         startDirectlyWithSourceSearch: Bool = false,
         onResolved: (@MainActor (Book, BookSource, [BookChapter]) -> Void)? = nil,
-        onPrimarySourceFailed: (@MainActor (String) -> Void)? = nil
+        onPrimarySourceFailed: (@MainActor (String) -> Void)? = nil,
+        onAllSourcesFailed: (@MainActor () -> Void)? = nil
     ) {
         let service = timeoutCap.map { NetworkBookService(timeoutCap: $0) } ?? NetworkBookService()
         _model = StateObject(wrappedValue: BookDetailViewModel(
@@ -30,7 +31,8 @@ struct BookDetailView: View {
             startDirectlyWithSourceSearch: startDirectlyWithSourceSearch,
             service: service,
             onResolved: onResolved,
-            onPrimarySourceFailed: onPrimarySourceFailed
+            onPrimarySourceFailed: onPrimarySourceFailed,
+            onAllSourcesFailed: onAllSourcesFailed
         ))
     }
 
@@ -39,14 +41,16 @@ struct BookDetailView: View {
         source: BookSource,
         chapters: [BookChapter],
         onResolved: (@MainActor (Book, BookSource, [BookChapter]) -> Void)? = nil,
-        onPrimarySourceFailed: (@MainActor (String) -> Void)? = nil
+        onPrimarySourceFailed: (@MainActor (String) -> Void)? = nil,
+        onAllSourcesFailed: (@MainActor () -> Void)? = nil
     ) {
         _model = StateObject(wrappedValue: BookDetailViewModel(
             preloadedBook: preloadedBook,
             source: source,
             chapters: chapters,
             onResolved: onResolved,
-            onPrimarySourceFailed: onPrimarySourceFailed
+            onPrimarySourceFailed: onPrimarySourceFailed,
+            onAllSourcesFailed: onAllSourcesFailed
         ))
     }
 

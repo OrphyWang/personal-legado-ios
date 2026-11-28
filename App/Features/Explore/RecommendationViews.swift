@@ -4,6 +4,7 @@ import LegadoCore
 #endif
 
 struct RecommendationHomeSection: View {
+    var onSelectCategory: (RecommendationCategory) -> Void = { _ in }
     @EnvironmentObject private var sourceLibrary: SourceLibraryModel
     @EnvironmentObject private var recommendations: RecommendationViewModel
 
@@ -44,18 +45,45 @@ struct RecommendationHomeSection: View {
 
                     LazyVGrid(columns: columns, spacing: 12) {
                         ForEach(RecommendationCategory.categories(in: section)) { category in
-                            NavigationLink {
-                                RecommendationCategoryDetailView(category: category)
-                            } label: {
-                                RecommendationCategoryCard(
-                                    category: category,
-                                    meta: recommendations.meta(for: category),
-                                    availableSourceCount: recommendations.sourceCount(for: category, in: sourceLibrary.sources),
-                                    isUpdatingThis: recommendations.activeCategoryID == category.id
-                                )
+                            let sourceCount = recommendations.sourceCount(for: category, in: sourceLibrary.sources)
+                            let isUpdatingThis = recommendations.activeCategoryID == category.id
+                            ZStack(alignment: .topTrailing) {
+                                Button {
+                                    onSelectCategory(category)
+                                } label: {
+                                    RecommendationCategoryCard(
+                                        category: category,
+                                        meta: recommendations.meta(for: category),
+                                        availableSourceCount: sourceCount,
+                                        isUpdatingThis: isUpdatingThis
+                                    )
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityIdentifier("recommend.category.\(category.id)")
+
+                                Button {
+                                    if isUpdatingThis {
+                                        recommendations.cancelUpdate()
+                                    } else {
+                                        recommendations.updateCategory(category, sources: sourceLibrary.sources)
+                                    }
+                                } label: {
+                                    Image(systemName: isUpdatingThis ? "stop.fill" : "arrow.clockwise")
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundStyle(isUpdatingThis ? .white : ReadingTheme.ink.opacity(0.75))
+                                        .frame(width: 26, height: 26)
+                                        .background(
+                                            isUpdatingThis ? Color.red.opacity(0.88) : ReadingTheme.groupedCanvas,
+                                            in: Circle()
+                                        )
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(!isUpdatingThis && (sourceCount == 0 || recommendations.isUpdating))
+                                .opacity((!isUpdatingThis && (sourceCount == 0 || recommendations.isUpdating)) ? 0.35 : 1)
+                                .padding(9)
+                                .accessibilityLabel(isUpdatingThis ? "停止更新\(category.title)" : "更新\(category.title)")
+                                .accessibilityIdentifier(isUpdatingThis ? "recommend.stopCard.\(category.id)" : "recommend.updateCard.\(category.id)")
                             }
-                            .buttonStyle(.plain)
-                            .accessibilityIdentifier("recommend.category.\(category.id)")
                         }
                     }
                 }
@@ -134,18 +162,17 @@ struct RecommendationHomeSection: View {
     }
 
     private var progressCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let isVerifying = recommendations.updatePhase == .verifyingBooks
+        return VStack(alignment: .leading, spacing: 8) {
             HStack {
                 if let activeID = recommendations.activeCategoryID,
                    let cat = RecommendationCategory.category(id: activeID) {
+                    let phaseLabel = isVerifying ? "校验有效源" : (recommendations.activeFetchPage > 1 ? "挖掘第 \(recommendations.activeFetchPage) 页" : "拉取书单")
                     if recommendations.isUpdatingAll {
-                        Text("正在更新：\(cat.title)（\(recommendations.allCategoriesCompleted + 1)/\(max(recommendations.allCategoriesTotal, 1)) 类）")
-                            .font(.footnote.weight(.medium))
-                    } else if recommendations.activeFetchPage > 1 {
-                        Text("正在挖掘：\(cat.title) 第 \(recommendations.activeFetchPage) 页")
+                        Text("\(phaseLabel)：\(cat.title)（\(recommendations.allCategoriesCompleted + 1)/\(max(recommendations.allCategoriesTotal, 1)) 类）")
                             .font(.footnote.weight(.medium))
                     } else {
-                        Text("正在更新：\(cat.title)")
+                        Text("\(phaseLabel)：\(cat.title)")
                             .font(.footnote.weight(.medium))
                     }
                 } else {
@@ -153,18 +180,36 @@ struct RecommendationHomeSection: View {
                         .font(.footnote.weight(.medium))
                 }
                 Spacer()
-                Text("\(recommendations.progressCompleted)/\(max(recommendations.progressTotal, 1)) 源")
-                    .font(.caption.monospacedDigit())
+                if isVerifying {
+                    Text("\(recommendations.verifyProcessed)/\(max(recommendations.verifyTotal, 1)) 本")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text("\(recommendations.progressCompleted)/\(max(recommendations.progressTotal, 1)) 源")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+            }
+            if isVerifying {
+                ProgressView(
+                    value: Double(min(recommendations.verifyProcessed, max(recommendations.verifyTotal, 1))),
+                    total: Double(max(recommendations.verifyTotal, 1))
+                )
+                .tint(Color.green)
+                let trippedNote = recommendations.verifyTrippedSources > 0 ? " · 熔断 \(recommendations.verifyTrippedSources) 失效源" : ""
+                Text("已确认 \(recommendations.verifyPassed) 本可读 · 舍弃 \(recommendations.verifyDiscarded) 本无源\(trippedNote)（随时可停止保留结果）")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            } else {
+                ProgressView(
+                    value: Double(min(recommendations.progressCompleted, max(recommendations.progressTotal, 1))),
+                    total: Double(max(recommendations.progressTotal, 1))
+                )
+                .tint(ReadingTheme.accentFill)
+                Text("已命中 \(recommendations.progressSucceeded) 个书源，拉取完成后将并发校验可用目录")
+                    .font(.caption2)
                     .foregroundStyle(.secondary)
             }
-            ProgressView(
-                value: Double(min(recommendations.progressCompleted, max(recommendations.progressTotal, 1))),
-                total: Double(max(recommendations.progressTotal, 1))
-            )
-            .tint(ReadingTheme.accentFill)
-            Text("已成功解析 \(recommendations.progressSucceeded) 个书源，完成后将自动去重保存")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
         }
         .padding(14)
         .background {
@@ -239,15 +284,12 @@ private struct RecommendationCategoryCard: View {
                         .lineLimit(1)
                 }
                 Spacer(minLength: 0)
-                if isUpdatingThis {
-                    ProgressView()
-                        .scaleEffect(0.75)
-                }
             }
+            .padding(.trailing, 28)
 
             if let meta, meta.bookCount > 0 {
                 let pageTag = meta.currentPage > 1 ? " · 第\(meta.currentPage)页" : ""
-                Text("已聚合 \(meta.bookCount) 本\(pageTag) · \(RecommendationHomeSection.shortDateString(meta.updatedAt))")
+                Text("可读 \(meta.bookCount) 本\(pageTag) · \(RecommendationHomeSection.shortDateString(meta.updatedAt))")
                     .font(.caption2.weight(.medium))
                     .foregroundStyle(ReadingTheme.ink.opacity(0.7))
                     .lineLimit(1)
@@ -286,6 +328,7 @@ struct RecommendationCategoryDetailView: View {
         let snapshotPage: Int
         let dismissedCount: Int
         let seenCount: Int
+        let resolvedCount: Int
         let hideShelfBooks: Bool
         let shelfCount: Int
         let statusFilter: RecommendationStatusFilter
@@ -340,6 +383,7 @@ struct RecommendationCategoryDetailView: View {
             snapshotPage: snapshot?.currentPage ?? 1,
             dismissedCount: recommendations.userState.dismissedBooks.count,
             seenCount: recommendations.userState.seenBookIDs.count,
+            resolvedCount: recommendations.userState.resolvedOrigins.count,
             hideShelfBooks: recommendations.userState.hideShelfBooks,
             shelfCount: bookLibrary.books.count,
             statusFilter: statusFilter,
@@ -530,14 +574,36 @@ struct RecommendationCategoryDetailView: View {
             recomputeFeedIfNeeded()
         }
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItemGroup(placement: .topBarTrailing) {
                 if isUpdatingThis {
-                    Button("停止") {
+                    Button {
                         recommendations.cancelUpdate()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "stop.fill")
+                                .font(.caption2)
+                            Text("停止")
+                                .font(.subheadline.weight(.semibold))
+                        }
+                        .foregroundStyle(.red)
                     }
-                    .foregroundStyle(.red)
                     .accessibilityIdentifier("recommend.stopCategory")
                 } else {
+                    Button {
+                        onlyNewBatch = false
+                        recommendations.updateCategory(category, sources: sourceLibrary.sources)
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.caption.weight(.semibold))
+                            Text("更新")
+                                .font(.subheadline.weight(.medium))
+                        }
+                    }
+                    .disabled(availableSourcesCount == 0 || recommendations.isUpdating)
+                    .accessibilityLabel("更新\(category.title)")
+                    .accessibilityIdentifier("recommend.updateCategory")
+
                     Menu {
                         if let snap = snapshot, !snap.books.isEmpty {
                             Button {
@@ -557,7 +623,7 @@ struct RecommendationCategoryDetailView: View {
                             recommendations.updateCategory(category, sources: sourceLibrary.sources)
                         } label: {
                             Label(
-                                snapshot == nil ? "更新本类（第 1 页）" : "重置回第 1 页（热门首页）",
+                                snapshot == nil ? "更新本类（第 1 页）" : "重新更新本类（第 1 页）",
                                 systemImage: "arrow.clockwise"
                             )
                         }
@@ -623,12 +689,12 @@ struct RecommendationCategoryDetailView: View {
                         .foregroundStyle(ReadingTheme.ink.opacity(0.78))
                         .lineLimit(1)
                     if result.hiddenShelfCount > 0 || result.hiddenDismissedCount > 0 {
-                        Text("共 \(snap.books.count) 本 · \(snap.succeededSourceCount)/\(snap.attemptedSourceCount) 源 · 已过滤书架 \(result.hiddenShelfCount) / 屏蔽 \(result.hiddenDismissedCount)")
+                        Text("已确认可读 \(snap.books.count) 本 · \(snap.succeededSourceCount)/\(snap.attemptedSourceCount) 源 · 已过滤书架 \(result.hiddenShelfCount) / 屏蔽 \(result.hiddenDismissedCount)")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                     } else {
-                        Text("共聚合 \(snap.books.count) 本 · 来自 \(snap.succeededSourceCount)/\(snap.attemptedSourceCount) 个书源（非自动刷新）")
+                        Text("已确认可读 \(snap.books.count) 本 · 来自 \(snap.succeededSourceCount)/\(snap.attemptedSourceCount) 个书源")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
@@ -675,28 +741,76 @@ struct RecommendationCategoryDetailView: View {
     }
 
     private var detailProgressCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                if recommendations.activeFetchPage > 1 {
-                    Text("正在挖掘「\(category.title)」第 \(recommendations.activeFetchPage) 页新书…")
+        let isVerifying = recommendations.updatePhase == .verifyingBooks
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                if isVerifying {
+                    Text("正在校验有效书源（边验边显）")
+                        .font(.footnote.weight(.medium))
+                } else if recommendations.activeFetchPage > 1 {
+                    Text("正在挖掘「\(category.title)」第 \(recommendations.activeFetchPage) 页书单…")
                         .font(.footnote.weight(.medium))
                 } else {
-                    Text("正在并发拉取「\(category.title)」…")
+                    Text("正在拉取「\(category.title)」书单…")
                         .font(.footnote.weight(.medium))
                 }
                 Spacer()
-                Text("\(recommendations.progressCompleted)/\(max(recommendations.progressTotal, 1)) 源")
-                    .font(.caption.monospacedDigit())
+                if isVerifying {
+                    Text("\(recommendations.verifyProcessed)/\(max(recommendations.verifyTotal, 1)) 本")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text("\(recommendations.progressCompleted)/\(max(recommendations.progressTotal, 1)) 源")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                Button {
+                    recommendations.cancelUpdate()
+                } label: {
+                    Text("停止")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(Color.red.opacity(0.88), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("recommend.stopCategoryInline")
+            }
+
+            if isVerifying {
+                ProgressView(
+                    value: Double(min(recommendations.verifyProcessed, max(recommendations.verifyTotal, 1))),
+                    total: Double(max(recommendations.verifyTotal, 1))
+                )
+                .tint(Color.green)
+                HStack(spacing: 8) {
+                    Text("已确认 \(recommendations.verifyPassed) 本可读")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(Color.green)
+                    Text("· 已舍弃 \(recommendations.verifyDiscarded) 本无源")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    if recommendations.verifyTrippedSources > 0 {
+                        Text("· 熔断 \(recommendations.verifyTrippedSources) 源")
+                            .font(.caption2)
+                            .foregroundStyle(.orange)
+                    }
+                    Spacer(minLength: 0)
+                }
+                Text("持续自动校验中，已确认书籍实时入榜，随时停止将完整保留当前结果")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+            } else {
+                ProgressView(
+                    value: Double(min(recommendations.progressCompleted, max(recommendations.progressTotal, 1))),
+                    total: Double(max(recommendations.progressTotal, 1))
+                )
+                .tint(ReadingTheme.accentFill)
+                Text("已命中 \(recommendations.progressSucceeded) 个书源，即将并发校验可用目录（无源内容自动舍弃）")
+                    .font(.caption2)
                     .foregroundStyle(.secondary)
             }
-            ProgressView(
-                value: Double(min(recommendations.progressCompleted, max(recommendations.progressTotal, 1))),
-                total: Double(max(recommendations.progressTotal, 1))
-            )
-            .tint(ReadingTheme.accentFill)
-            Text("已命中 \(recommendations.progressSucceeded) 个有效书源，正在聚合去重")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
         }
         .padding(12)
         .background(ReadingTheme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -1021,6 +1135,10 @@ struct RecommendationCategoryDetailView: View {
         let onFailed: @MainActor (String) -> Void = { failedSourceURL in
             recommendations.recordSourceFailure(sourceURL: failedSourceURL)
         }
+        let categoryID = category.id
+        let onAllFailed: @MainActor () -> Void = {
+            recommendations.markBookUnavailable(bookID: bookID, inCategoryID: categoryID)
+        }
         switch recommendations.openingPlan(for: book, in: sourceLibrary.sources) {
         case .preloaded(let cachedBook, let source, let chapters):
             BookDetailView(
@@ -1028,7 +1146,8 @@ struct RecommendationCategoryDetailView: View {
                 source: source,
                 chapters: chapters,
                 onResolved: onResolved,
-                onPrimarySourceFailed: onFailed
+                onPrimarySourceFailed: onFailed,
+                onAllSourcesFailed: onAllFailed
             )
         case .direct(let searchBook, let source, let fallbacks):
             BookDetailView(
@@ -1037,7 +1156,8 @@ struct RecommendationCategoryDetailView: View {
                 fallbackCandidates: fallbacks,
                 timeoutCap: 8,
                 onResolved: onResolved,
-                onPrimarySourceFailed: onFailed
+                onPrimarySourceFailed: onFailed,
+                onAllSourcesFailed: onAllFailed
             )
         case .autoMatchFreeSource(let searchBook, let placeholder):
             BookDetailView(
@@ -1047,7 +1167,8 @@ struct RecommendationCategoryDetailView: View {
                 timeoutCap: 8,
                 startDirectlyWithSourceSearch: true,
                 onResolved: onResolved,
-                onPrimarySourceFailed: onFailed
+                onPrimarySourceFailed: onFailed,
+                onAllSourcesFailed: onAllFailed
             )
         }
     }

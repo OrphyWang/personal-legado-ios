@@ -237,23 +237,34 @@ final class LiveReadingFlowUITests: XCTestCase {
             app.swipeDown()
             Thread.sleep(forTimeInterval: 0.8)
 
-            // Open 武侠仙侠 category, verify manual-update prompt (no auto-fetch), then tap 更新本类
+            // Open 武侠仙侠 category, verify per-category home refresh button exists, then open and update
             let xianxiaCard = app.buttons["recommend.category.xianxia"]
             if !xianxiaCard.isHittable {
                 app.swipeUp()
             }
             XCTAssertTrue(xianxiaCard.waitForExistence(timeout: 10))
+            XCTAssertTrue(app.buttons["recommend.updateCard.xianxia"].exists, "Expected per-category refresh button on home card")
             xianxiaCard.tap()
             let updateCTA = app.buttons["recommend.updateCategoryCTA"]
             XCTAssertTrue(updateCTA.waitForExistence(timeout: 10), "Expected manual-update prompt before clicking update")
+            XCTAssertTrue(app.buttons["recommend.updateCategory"].exists, "Expected independent toolbar update button")
             updateCTA.tap()
 
-            // Wait for concurrent multi-source aggregation to finish and display deduplicated books
+            // Wait for streaming TOC-verified books to appear live during continuous verification
             let multiSourceBadge = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "源推荐")).firstMatch
-            XCTAssertTrue(multiSourceBadge.waitForExistence(timeout: 90), "Expected aggregated books after manual update")
-            XCTAssertTrue(app.buttons["recommend.filter.serializing"].waitForExistence(timeout: 5))
+            XCTAssertTrue(multiSourceBadge.waitForExistence(timeout: 90), "Expected live-verified books to stream in after manual update")
+            XCTAssertTrue(app.buttons["recommend.filter.serializing"].waitForExistence(timeout: 10))
             XCTAssertTrue(app.buttons["recommend.filter.completed"].exists)
-            Thread.sleep(forTimeInterval: 1.5)
+            Thread.sleep(forTimeInterval: 3.0)
+            attach("06-recommend-streaming-verified")
+
+            // Stop continuous verification mid-stream and verify all confirmed books are preserved
+            if app.buttons["recommend.stopCategory"].exists {
+                app.buttons["recommend.stopCategory"].tap()
+                XCTAssertTrue(app.buttons["recommend.updateCategory"].waitForExistence(timeout: 15), "Expected update button back after stopping")
+            }
+            XCTAssertTrue(multiSourceBadge.exists, "Expected verified books preserved after stopping update")
+            Thread.sleep(forTimeInterval: 0.8)
             attach("06-recommend-category-updated")
 
             // Verify serializing / completed status filters work interactively
@@ -287,17 +298,21 @@ final class LiveReadingFlowUITests: XCTestCase {
 
             app.buttons["recommend.digNextPage"].tap()
             let page2Badge = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "已挖第 2 页")).firstMatch
-            XCTAssertTrue(page2Badge.waitForExistence(timeout: 90), "Expected page 2 mined indicator after tapping digNextPage")
-            Thread.sleep(forTimeInterval: 1.0)
+            XCTAssertTrue(page2Badge.waitForExistence(timeout: 90), "Expected page 2 verified books to stream in after tapping digNextPage")
+            Thread.sleep(forTimeInterval: 2.0)
+            if app.buttons["recommend.stopCategory"].exists {
+                app.buttons["recommend.stopCategory"].tap()
+                _ = app.buttons["recommend.updateCategory"].waitForExistence(timeout: 15)
+            }
             attach("06f-recommend-page2-mined")
 
-            // Go back to 发现, test 纯爱耽美 Jinjiang ranking sync, then switch to 按书源
+            // Go back to 发现, test 纯爱耽美 verified Jinjiang ranking sync, then switch to 按书源
             if app.navigationBars["武侠仙侠"].exists {
                 app.navigationBars["武侠仙侠"].buttons.element(boundBy: 0).tap()
             }
             XCTAssertTrue(app.buttons["explore.mode.sources"].waitForExistence(timeout: 10))
 
-            // Scroll to 女频与纯爱 -> open 纯爱耽美 and verify live Jinjiang ranking sync
+            // Scroll to 女频与纯爱 -> open 纯爱耽美 and verify live Jinjiang ranking sync with TOC verification
             app.swipeUp()
             Thread.sleep(forTimeInterval: 0.6)
             let danmeiCard = app.buttons["recommend.category.danmei"]
@@ -308,7 +323,12 @@ final class LiveReadingFlowUITests: XCTestCase {
                     danmeiCTA.tap()
                 }
                 let jjPill = app.buttons["recommend.filter.jinjiang"]
-                XCTAssertTrue(jjPill.waitForExistence(timeout: 90), "Expected live Jinjiang ranking pill in 纯爱耽美")
+                XCTAssertTrue(jjPill.waitForExistence(timeout: 90), "Expected verified Jinjiang ranking pill in 纯爱耽美")
+                Thread.sleep(forTimeInterval: 3.0)
+                if app.buttons["recommend.stopCategory"].exists {
+                    app.buttons["recommend.stopCategory"].tap()
+                    _ = app.buttons["recommend.updateCategory"].waitForExistence(timeout: 15)
+                }
                 jjPill.tap()
                 Thread.sleep(forTimeInterval: 1.0)
                 attach("06g-recommend-danmei-jinjiang")

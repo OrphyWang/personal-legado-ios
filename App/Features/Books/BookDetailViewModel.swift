@@ -24,6 +24,7 @@ final class BookDetailViewModel: ObservableObject {
     var isDirectFreeSourceMatch: Bool { startDirectlyWithSourceSearch }
     private let onResolved: (@MainActor (Book, BookSource, [BookChapter]) -> Void)?
     private let onPrimarySourceFailed: (@MainActor (String) -> Void)?
+    private let onAllSourcesFailed: (@MainActor () -> Void)?
     private let service: NetworkBookService
     private let updateCoordinator: BookUpdateCoordinator
     private let contentCoordinator: ChapterContentCoordinator
@@ -42,7 +43,8 @@ final class BookDetailViewModel: ObservableObject {
         chapterRepository: any BookChapterRepository = AppBookChapterRepository.live(),
         sourceSwitchService: BookSourceSwitchService? = nil,
         onResolved: (@MainActor (Book, BookSource, [BookChapter]) -> Void)? = nil,
-        onPrimarySourceFailed: (@MainActor (String) -> Void)? = nil
+        onPrimarySourceFailed: (@MainActor (String) -> Void)? = nil,
+        onAllSourcesFailed: (@MainActor () -> Void)? = nil
     ) {
         self.searchBook = searchBook
         self.source = source
@@ -50,6 +52,7 @@ final class BookDetailViewModel: ObservableObject {
         self.startDirectlyWithSourceSearch = startDirectlyWithSourceSearch
         self.onResolved = onResolved
         self.onPrimarySourceFailed = onPrimarySourceFailed
+        self.onAllSourcesFailed = onAllSourcesFailed
         self.service = service
         let chapters = chapterRepository
         updateCoordinator = BookUpdateCoordinator(repository: chapters, loader: service)
@@ -83,13 +86,15 @@ final class BookDetailViewModel: ObservableObject {
         chapters: [BookChapter],
         service: NetworkBookService = .init(timeoutCap: 8),
         onResolved: (@MainActor (Book, BookSource, [BookChapter]) -> Void)? = nil,
-        onPrimarySourceFailed: (@MainActor (String) -> Void)? = nil
+        onPrimarySourceFailed: (@MainActor (String) -> Void)? = nil,
+        onAllSourcesFailed: (@MainActor () -> Void)? = nil
     ) {
         searchBook = nil
         fallbackCandidates = []
         startDirectlyWithSourceSearch = false
         self.onResolved = onResolved
         self.onPrimarySourceFailed = onPrimarySourceFailed
+        self.onAllSourcesFailed = onAllSourcesFailed
         self.book = preloadedBook
         self.source = source
         self.service = service
@@ -112,6 +117,7 @@ final class BookDetailViewModel: ObservableObject {
         startDirectlyWithSourceSearch = false
         onResolved = nil
         onPrimarySourceFailed = nil
+        onAllSourcesFailed = nil
         self.book = book
         self.source = source
         self.service = service
@@ -131,6 +137,7 @@ final class BookDetailViewModel: ObservableObject {
         startDirectlyWithSourceSearch = false
         onResolved = nil
         onPrimarySourceFailed = nil
+        onAllSourcesFailed = nil
         book = demoBook
         self.source = source
         service = .init()
@@ -235,6 +242,7 @@ final class BookDetailViewModel: ObservableObject {
             applySourceSwitch(available.report, source: available.source)
         } else {
             state = .failed
+            onAllSourcesFailed?()
         }
     }
 

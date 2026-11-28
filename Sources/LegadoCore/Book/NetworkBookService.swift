@@ -19,6 +19,29 @@ public struct BookDetailReport: Sendable {
     }
 }
 
+public struct BookDetailAndChaptersReport: Sendable {
+    public var book: Book
+    public var chapters: [BookChapter]
+    public var diagnostics: [RuleDiagnostic]
+    public var isCompleteTOC: Bool
+
+    public var hasReadableChapters: Bool {
+        chapters.contains { !$0.isVolume }
+    }
+
+    public init(
+        book: Book,
+        chapters: [BookChapter] = [],
+        diagnostics: [RuleDiagnostic] = [],
+        isCompleteTOC: Bool = true
+    ) {
+        self.book = book
+        self.chapters = chapters
+        self.diagnostics = diagnostics
+        self.isCompleteTOC = isCompleteTOC
+    }
+}
+
 /// JavaScript native methods are synchronous. Run their async I/O on detached
 /// tasks, and wake the JS worker immediately when its owning update is cancelled.
 private final class BookUpdateScriptOperations: JavaScriptNetworkLoading, BookUpdateJavaScriptRefreshing, @unchecked Sendable {
@@ -409,10 +432,75 @@ public struct NetworkBookService: Sendable {
         return report
     }
 
+    public func loadDetailAndChapters(
+        searchBook: SearchBook,
+        source: BookSource,
+        maxTocPages: Int = 1
+    ) async -> BookDetailAndChaptersReport {
+        var book = Book(
+            bookUrl: searchBook.bookURL,
+            name: searchBook.name,
+            author: searchBook.author,
+            origin: source.bookSourceUrl
+        )
+        book.originName = source.bookSourceName
+        book.type = searchBook.type
+        book.kind = searchBook.kind
+        book.coverUrl = searchBook.coverURL
+        book.intro = MetadataTextSanitizer().clean(searchBook.intro)
+        book.wordCount = searchBook.wordCount
+        book.latestChapterTitle = searchBook.latestChapterTitle
+        book.tocUrl = searchBook.tocURL
+        book.originOrder = searchBook.originOrder
+        book.variable = encodeVariables(searchBook.variables)
+
+        var diagnostics: [RuleDiagnostic] = []
+        var initialResponse: HTTPResponse?
+        var initialRequestURL: String?
+
+        if source.ruleBookInfo != nil {
+            do {
+                let response = try await request(
+                    searchBook.bookURL, source: source, stage: .detail,
+                    context: .init(variables: searchBook.variables, source: source, book: book)
+                )
+                let detail = await analyzeDetail(response: response, book: book, source: source)
+                book = detail.book
+                diagnostics += detail.diagnostics
+                initialResponse = response
+                initialRequestURL = searchBook.bookURL
+            } catch {
+                diagnostics.append(diagnostic(error, stage: "detail", rule: searchBook.bookURL))
+                return .init(book: book, chapters: [], diagnostics: diagnostics, isCompleteTOC: false)
+            }
+        }
+
+        let toc = await loadChapters(
+            book: book,
+            source: source,
+            maxPages: maxTocPages,
+            initialResponse: initialResponse,
+            initialRequestURL: initialRequestURL
+        )
+        diagnostics += toc.diagnostics
+        let isComplete = !toc.diagnostics.contains(where: { $0.code == "toc.page_limit" })
+        return .init(book: book, chapters: toc.chapters, diagnostics: diagnostics, isCompleteTOC: isComplete)
+    }
+
     public func loadChapters(
         book: Book,
         source: BookSource,
         maxPages: Int = 20
+    ) async -> ChapterListReport {
+        await loadChapters(book: book, source: source, maxPages: maxPages, initialResponse: nil, initialRequestURL: nil)
+    }
+
+    private func loadChapters(
+        book: Book,
+        source: BookSource,
+        maxPages: Int,
+        initialResponse: HTTPResponse?,
+        initialRequestURL: String?
     ) async -> ChapterListReport {
         guard let rules = source.ruleToc,
               var listRule = nonempty(rules.chapterList) else {
@@ -440,13 +528,28 @@ public struct NetworkBookService: Sendable {
             queue.removeFirst()
             guard requested.insert(pageURL).inserted else { continue }
             do {
-                let response = try await request(
-                    pageURL,
-                    source: source,
-                    stage: .toc,
-                    baseURL: URL(string: book.bookUrl),
-                    context: .init(variables: sharedContext.variables, source: source, book: book)
-                )
+                let response: HTTPResponse
+                let canReuseInitial: Bool
+                if let reused = initialResponse, visited.isEmpty,
+                   !pageURL.contains(",{"), !pageURL.contains(", {") {
+                    let resolvedPage = resolve(pageURL, against: reused.finalURL)
+                    let resolvedInitial = initialRequestURL.map { resolve($0, against: reused.finalURL) }
+                    canReuseInitial = resolvedPage == reused.finalURL.absoluteString
+                        || (resolvedInitial != nil && resolvedPage == resolvedInitial)
+                } else {
+                    canReuseInitial = false
+                }
+                if canReuseInitial, let reused = initialResponse {
+                    response = reused
+                } else {
+                    response = try await request(
+                        pageURL,
+                        source: source,
+                        stage: .toc,
+                        baseURL: URL(string: book.bookUrl),
+                        context: .init(variables: sharedContext.variables, source: source, book: book)
+                    )
+                }
                 let canonicalURL = response.finalURL.absoluteString
                 guard visited.insert(pageIdentity(pageURL, finalURL: canonicalURL)).inserted else { continue }
                 let document = PageDocument(response: response)
@@ -868,10 +971,14 @@ public struct NetworkBookService: Sendable {
     }
 
     private func execute(_ prepared: PreparedRequest, source: BookSource, stage: DifferentialStage) async throws -> HTTPResponse {
+        var effective = prepared
+        if let cap = timeoutCap, cap <= 5 {
+            effective.retry = 0
+        }
         let baseTimeout = min(max(Double(source.respondTime) / 1_000, 5), 180)
         let timeout = timeoutCap.map { min(baseTimeout, $0) } ?? baseTimeout
         return try await networkPolicy.execute(
-            prepared,
+            effective,
             source: source,
             transport: transport,
             timeout: timeout,

@@ -832,7 +832,7 @@ public struct JinjiangRankingProvider: Sendable {
     private static func endpointSpecs(for category: RecommendationCategory, page: Int) -> [EndpointSpec] {
         switch category.id {
         case RecommendationCategory.ancientRomance.id:
-            var list = [
+            return [
                 EndpointSpec(
                     urlString: "https://www.jjwxc.net/bookbase.php?fw=0&ycx=1&xx=1&sd=2&sortType=0&page=\(page)",
                     kindTitle: "晋江古言",
@@ -844,24 +844,11 @@ public struct JinjiangRankingProvider: Sendable {
                     isAppChannelJSON: false
                 )
             ]
-            if page == 1 {
-                list.append(EndpointSpec(
-                    urlString: "https://www.jjwxc.net/bookbase.php?fw=0&ycx=1&xx=1&sd=2&sortType=1&page=1",
-                    kindTitle: "晋江古言新更",
-                    isAppChannelJSON: false
-                ))
-            }
-            return list
         case RecommendationCategory.modernRomance.id:
             var list = [
                 EndpointSpec(
                     urlString: "https://www.jjwxc.net/bookbase.php?fw=0&ycx=1&xx=1&sd=1&sortType=0&page=\(page)",
                     kindTitle: "晋江现言",
-                    isAppChannelJSON: false
-                ),
-                EndpointSpec(
-                    urlString: "https://www.jjwxc.net/bookbase.php?fw=0&ycx=1&xx=1&sd=1&sortType=1&page=\(page)",
-                    kindTitle: "晋江现言新更",
                     isAppChannelJSON: false
                 )
             ]
@@ -879,11 +866,6 @@ public struct JinjiangRankingProvider: Sendable {
                     urlString: "https://www.jjwxc.net/bookbase.php?fw=0&ycx=1&xx=2&sd=0&sortType=0&page=\(page)",
                     kindTitle: "晋江纯爱总榜",
                     isAppChannelJSON: false
-                ),
-                EndpointSpec(
-                    urlString: "https://www.jjwxc.net/bookbase.php?fw=0&ycx=1&xx=2&sd=0&sortType=1&page=\(page)",
-                    kindTitle: "晋江纯爱新更",
-                    isAppChannelJSON: false
                 )
             ]
         case RecommendationCategory.youthRomance.id:
@@ -891,11 +873,6 @@ public struct JinjiangRankingProvider: Sendable {
                 EndpointSpec(
                     urlString: "https://www.jjwxc.net/bookbase.php?fw=0&ycx=1&xx=1&sd=5&sortType=0&page=\(page)",
                     kindTitle: "晋江幻想言情",
-                    isAppChannelJSON: false
-                ),
-                EndpointSpec(
-                    urlString: "https://www.jjwxc.net/bookbase.php?fw=0&ycx=1&xx=1&sd=5&sortType=1&page=\(page)",
-                    kindTitle: "晋江幻言新更",
                     isAppChannelJSON: false
                 )
             ]
@@ -1571,7 +1548,7 @@ public struct RecommendationAggregator: Sendable {
         return value
     }
 
-    private static func validCoverURL(_ raw: String?) -> String? {
+    public static func validCoverURL(_ raw: String?) -> String? {
         guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
               !trimmed.isEmpty,
               trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://") else { return nil }
@@ -1582,7 +1559,7 @@ public struct RecommendationAggregator: Sendable {
         return trimmed
     }
 
-    private static func validIntro(_ raw: String?) -> String? {
+    public static func validIntro(_ raw: String?) -> String? {
         guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
               trimmed.count >= 6 else { return nil }
         return trimmed
@@ -1738,6 +1715,793 @@ public struct RecommendationAggregator: Sendable {
             return true
         }
         return false
+    }
+}
+
+public enum RecommendationUpdatePhase: String, Equatable, Sendable {
+    case idle
+    case fetchingSources
+    case verifyingBooks
+}
+
+public struct RecommendationVerificationProgress: Sendable, Equatable {
+    public let categoryID: String
+    public let phase: RecommendationUpdatePhase
+    public let completedSources: Int
+    public let totalSources: Int
+    public let succeededSources: Int
+    public let processedBooks: Int
+    public let totalCandidates: Int
+    public let verifiedBooks: Int
+    public let discardedBooks: Int
+    public let trippedSources: Int
+
+    public init(
+        categoryID: String,
+        phase: RecommendationUpdatePhase,
+        completedSources: Int,
+        totalSources: Int,
+        succeededSources: Int,
+        processedBooks: Int,
+        totalCandidates: Int,
+        verifiedBooks: Int,
+        discardedBooks: Int,
+        trippedSources: Int
+    ) {
+        self.categoryID = categoryID
+        self.phase = phase
+        self.completedSources = completedSources
+        self.totalSources = totalSources
+        self.succeededSources = succeededSources
+        self.processedBooks = processedBooks
+        self.totalCandidates = totalCandidates
+        self.verifiedBooks = verifiedBooks
+        self.discardedBooks = discardedBooks
+        self.trippedSources = trippedSources
+    }
+}
+
+public struct VerifiedRecommendationBook: Sendable {
+    public let recommendedBook: RecommendedBook
+    public let resolvedBook: Book?
+    public let source: BookSource
+    public let chapters: [BookChapter]
+    public let isCompleteTOC: Bool
+    public let usedCache: Bool
+
+    public init(
+        recommendedBook: RecommendedBook,
+        resolvedBook: Book?,
+        source: BookSource,
+        chapters: [BookChapter],
+        isCompleteTOC: Bool,
+        usedCache: Bool
+    ) {
+        self.recommendedBook = recommendedBook
+        self.resolvedBook = resolvedBook
+        self.source = source
+        self.chapters = chapters
+        self.isCompleteTOC = isCompleteTOC
+        self.usedCache = usedCache
+    }
+}
+
+public enum RecommendationVerificationEvent: Sendable {
+    case verified(VerifiedRecommendationBook)
+    case discarded(bookID: String, failedSourceURLs: [String])
+    case progress(RecommendationVerificationProgress)
+}
+
+private final class AsyncSlotLimiter: @unchecked Sendable {
+    private let limit: Int
+    private let lock = NSLock()
+    private var active = 0
+    private var waiters: [(id: UUID, continuation: CheckedContinuation<Void, Error>)] = []
+
+    init(limit: Int) {
+        self.limit = max(limit, 1)
+    }
+
+    func withPermit<T: Sendable>(_ operation: @Sendable () async throws -> T) async throws -> T {
+        try await acquire()
+        defer { release() }
+        return try await operation()
+    }
+
+    private func acquire() async throws {
+        try Task.checkCancellation()
+        lock.lock()
+        if active < limit {
+            active += 1
+            lock.unlock()
+            return
+        }
+        lock.unlock()
+
+        let id = UUID()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                lock.lock()
+                if Task.isCancelled {
+                    lock.unlock()
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                if active < limit {
+                    active += 1
+                    lock.unlock()
+                    continuation.resume()
+                    return
+                }
+                waiters.append((id, continuation))
+                lock.unlock()
+            }
+        } onCancel: {
+            lock.lock()
+            let removed = waiters.firstIndex(where: { $0.id == id }).map { waiters.remove(at: $0) }
+            lock.unlock()
+            removed?.continuation.resume(throwing: CancellationError())
+        }
+    }
+
+    private func release() {
+        lock.lock()
+        if !waiters.isEmpty {
+            let next = waiters.removeFirst()
+            lock.unlock()
+            next.continuation.resume()
+            return
+        }
+        active = max(active - 1, 0)
+        lock.unlock()
+    }
+}
+
+private final class HostConcurrencyLimiter: @unchecked Sendable {
+    private let maxPerHost: Int
+    private let lock = NSLock()
+    private var limitersByHost: [String: AsyncSlotLimiter] = [:]
+
+    init(maxPerHost: Int = 2) {
+        self.maxPerHost = max(maxPerHost, 1)
+    }
+
+    func withPermit<T: Sendable>(for urlString: String, _ operation: @Sendable () async throws -> T) async throws -> T {
+        let host = URL(string: urlString)?.host?.lowercased() ?? urlString
+        let limiter: AsyncSlotLimiter
+        lock.lock()
+        if let existing = limitersByHost[host] {
+            limiter = existing
+        } else {
+            let created = AsyncSlotLimiter(limit: maxPerHost)
+            limitersByHost[host] = created
+            limiter = created
+        }
+        lock.unlock()
+        return try await limiter.withPermit(operation)
+    }
+}
+
+private final class VerificationCircuitBreaker: @unchecked Sendable {
+    private let failureThreshold: Int
+    private let lock = NSLock()
+    private var successes: [String: Int] = [:]
+    private var failures: [String: Int] = [:]
+
+    init(failureThreshold: Int = 2) {
+        self.failureThreshold = max(failureThreshold, 1)
+    }
+
+    func isTripped(_ sourceURL: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return failures[sourceURL, default: 0] >= failureThreshold && successes[sourceURL, default: 0] == 0
+    }
+
+    func liveSuccessCount(_ sourceURL: String) -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return successes[sourceURL, default: 0]
+    }
+
+    func recordSuccess(_ sourceURL: String) {
+        lock.lock()
+        successes[sourceURL, default: 0] += 1
+        lock.unlock()
+    }
+
+    func recordFailure(_ sourceURL: String) {
+        lock.lock()
+        failures[sourceURL, default: 0] += 1
+        lock.unlock()
+    }
+
+    func trippedCount() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return failures.reduce(0) { count, entry in
+            let tripped = entry.value >= failureThreshold && successes[entry.key, default: 0] == 0
+            return count + (tripped ? 1 : 0)
+        }
+    }
+}
+
+public struct RecommendationSourceVerifier: Sendable {
+    private let bookService: NetworkBookService
+    private let searchService: BookSearchService
+    private let maxConcurrent: Int
+    private let maxPerHost: Int
+    private let maxConcurrentFallbackSearches: Int
+    private let maxKnownOriginsPerBook: Int
+    private let maxFallbackSearchSources: Int
+    private let probeHardDeadline: TimeInterval
+    private let fallbackHardDeadline: TimeInterval
+    private let cacheTTL: TimeInterval
+
+    public init(
+        bookService: NetworkBookService = .init(timeoutCap: 4.5),
+        searchService: BookSearchService = .init(),
+        maxConcurrent: Int = 24,
+        maxPerHost: Int = 2,
+        maxConcurrentFallbackSearches: Int = 3,
+        maxKnownOriginsPerBook: Int = 4,
+        maxFallbackSearchSources: Int = 18,
+        probeHardDeadline: TimeInterval = 7.0,
+        fallbackHardDeadline: TimeInterval = 12.0,
+        cacheTTL: TimeInterval = 72 * 3600
+    ) {
+        self.bookService = bookService
+        self.searchService = searchService
+        self.maxConcurrent = max(maxConcurrent, 1)
+        self.maxPerHost = max(maxPerHost, 1)
+        self.maxConcurrentFallbackSearches = max(maxConcurrentFallbackSearches, 1)
+        self.maxKnownOriginsPerBook = max(maxKnownOriginsPerBook, 1)
+        self.maxFallbackSearchSources = max(maxFallbackSearchSources, 0)
+        self.probeHardDeadline = max(probeHardDeadline, 1.0)
+        self.fallbackHardDeadline = max(fallbackHardDeadline, 2.0)
+        self.cacheTTL = max(cacheTTL, 0)
+    }
+
+    public func verifyBooksStream(
+        categoryID: String,
+        candidates: [RecommendedBook],
+        sources: [BookSource],
+        resolvedOrigins: [String: ResolvedBookOrigin] = [:],
+        sourceHealth: [String: SourceHealthRecord] = [:],
+        completedSources: Int = 0,
+        totalSources: Int = 0,
+        succeededSources: Int = 0,
+        now: Date = Date()
+    ) -> AsyncStream<RecommendationVerificationEvent> {
+        let enabledByURL = Dictionary(
+            sources
+                .filter { $0.enabled && $0.bookSourceType == 0 && $0.bookSourceUrl != LocalBookstoreCatalog.sourceURL }
+                .map { ($0.bookSourceUrl, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        let fastSearchPool = Self.buildFastSearchPool(
+            sources: Array(enabledByURL.values),
+            sourceHealth: sourceHealth,
+            limit: maxFallbackSearchSources,
+            now: now
+        )
+        let ordered = Self.prioritizeCandidates(
+            candidates,
+            enabledByURL: enabledByURL,
+            resolvedOrigins: resolvedOrigins,
+            cacheTTL: cacheTTL,
+            now: now
+        )
+        let verifier = self
+
+        return AsyncStream { continuation in
+            let task = Task {
+                let total = ordered.count
+                guard total > 0 else {
+                    continuation.finish()
+                    return
+                }
+
+                let hostLimiter = HostConcurrencyLimiter(maxPerHost: verifier.maxPerHost)
+                let fallbackLimiter = AsyncSlotLimiter(limit: verifier.maxConcurrentFallbackSearches)
+                let circuitBreaker = VerificationCircuitBreaker(failureThreshold: 2)
+                var processed = 0
+                var verifiedCount = 0
+                var discardedCount = 0
+
+                continuation.yield(.progress(RecommendationVerificationProgress(
+                    categoryID: categoryID,
+                    phase: .verifyingBooks,
+                    completedSources: completedSources,
+                    totalSources: totalSources,
+                    succeededSources: succeededSources,
+                    processedBooks: 0,
+                    totalCandidates: total,
+                    verifiedBooks: 0,
+                    discardedBooks: 0,
+                    trippedSources: 0
+                )))
+
+                await withTaskGroup(of: SingleBookResult.self) { group in
+                    var nextIndex = 0
+                    let concurrency = min(verifier.maxConcurrent, total)
+
+                    func enqueueNext() {
+                        guard !Task.isCancelled, nextIndex < total else { return }
+                        let candidate = ordered[nextIndex]
+                        nextIndex += 1
+                        group.addTask {
+                            if Task.isCancelled { return .cancelled }
+                            return await verifier.verifySingleBook(
+                                candidate,
+                                enabledByURL: enabledByURL,
+                                resolvedOrigins: resolvedOrigins,
+                                sourceHealth: sourceHealth,
+                                fastSearchPool: fastSearchPool,
+                                hostLimiter: hostLimiter,
+                                fallbackLimiter: fallbackLimiter,
+                                circuitBreaker: circuitBreaker,
+                                now: now
+                            )
+                        }
+                    }
+
+                    for _ in 0..<concurrency {
+                        enqueueNext()
+                    }
+
+                    while let outcome = await group.next() {
+                        switch outcome {
+                        case .verified(let item):
+                            processed += 1
+                            verifiedCount += 1
+                            continuation.yield(.verified(item))
+                        case .discarded(let bookID, let failedURLs):
+                            processed += 1
+                            discardedCount += 1
+                            continuation.yield(.discarded(bookID: bookID, failedSourceURLs: failedURLs))
+                        case .cancelled:
+                            break
+                        }
+
+                        continuation.yield(.progress(RecommendationVerificationProgress(
+                            categoryID: categoryID,
+                            phase: .verifyingBooks,
+                            completedSources: completedSources,
+                            totalSources: totalSources,
+                            succeededSources: succeededSources,
+                            processedBooks: processed,
+                            totalCandidates: total,
+                            verifiedBooks: verifiedCount,
+                            discardedBooks: discardedCount,
+                            trippedSources: circuitBreaker.trippedCount()
+                        )))
+
+                        if Task.isCancelled {
+                            group.cancelAll()
+                            break
+                        }
+                        enqueueNext()
+                    }
+                }
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in
+                task.cancel()
+            }
+        }
+    }
+
+    private enum SingleBookResult: Sendable {
+        case verified(VerifiedRecommendationBook)
+        case discarded(String, [String])
+        case cancelled
+    }
+
+    private func verifySingleBook(
+        _ book: RecommendedBook,
+        enabledByURL: [String: BookSource],
+        resolvedOrigins: [String: ResolvedBookOrigin],
+        sourceHealth: [String: SourceHealthRecord],
+        fastSearchPool: [BookSource],
+        hostLimiter: HostConcurrencyLimiter,
+        fallbackLimiter: AsyncSlotLimiter,
+        circuitBreaker: VerificationCircuitBreaker,
+        now: Date
+    ) async -> SingleBookResult {
+        if Task.isCancelled { return .cancelled }
+
+        // 1. 72h positive cache fast path (0 network requests)
+        if cacheTTL > 0,
+           let saved = resolvedOrigins[book.id],
+           now.timeIntervalSince(saved.updatedAt) < cacheTTL,
+           let liveSource = enabledByURL[saved.sourceURL],
+           !circuitBreaker.isTripped(saved.sourceURL) {
+            let promotedOrigin = RecommendationOrigin(
+                sourceURL: saved.sourceURL,
+                sourceName: liveSource.bookSourceName,
+                bookURL: saved.bookURL,
+                kindTitle: book.primaryOrigin.kindTitle
+            )
+            let updatedBook = Self.promotingOrigin(promotedOrigin, on: book)
+            return .verified(VerifiedRecommendationBook(
+                recommendedBook: updatedBook,
+                resolvedBook: nil,
+                source: liveSource,
+                chapters: [],
+                isCompleteTOC: false,
+                usedCache: true
+            ))
+        }
+
+        // 2. Try known real candidate origins ordered by live health + historical health + source order
+        var seenOriginURLs = Set<String>()
+        let realOrigins = ([book.primaryOrigin] + book.candidateOrigins)
+            .filter {
+                $0.sourceURL != JinjiangRankingProvider.virtualSourceURL
+                    && enabledByURL[$0.sourceURL] != nil
+                    && seenOriginURLs.insert($0.sourceURL).inserted
+            }
+            .sorted { lhs, rhs in
+                let ll = circuitBreaker.liveSuccessCount(lhs.sourceURL)
+                let rl = circuitBreaker.liveSuccessCount(rhs.sourceURL)
+                if (ll > 0) != (rl > 0) { return ll > 0 }
+                let lh = sourceHealth[lhs.sourceURL]?.priorityScore(now: now) ?? 0
+                let rh = sourceHealth[rhs.sourceURL]?.priorityScore(now: now) ?? 0
+                if lh != rh { return lh > rh }
+                let lo = enabledByURL[lhs.sourceURL]?.customOrder ?? Int.max
+                let ro = enabledByURL[rhs.sourceURL]?.customOrder ?? Int.max
+                return lo < ro
+            }
+
+        var failedURLs: [String] = []
+        var triedSources = Set<String>()
+
+        for origin in realOrigins.prefix(maxKnownOriginsPerBook) {
+            if Task.isCancelled { return .cancelled }
+            guard let source = enabledByURL[origin.sourceURL],
+                  !circuitBreaker.isTripped(source.bookSourceUrl) else { continue }
+            triedSources.insert(source.bookSourceUrl)
+
+            let searchBook = book.toSearchBook(using: origin)
+            let report = await probeOriginWithLimiter(
+                searchBook: searchBook,
+                source: source,
+                hostLimiter: hostLimiter
+            )
+            if Task.isCancelled { return .cancelled }
+
+            if let report, report.hasReadableChapters,
+               !report.diagnostics.contains(where: { $0.code == "toc.cancelled" }) {
+                circuitBreaker.recordSuccess(source.bookSourceUrl)
+                let enriched = Self.enrichVerifiedBook(
+                    book,
+                    verifiedOrigin: origin,
+                    detailBook: report.book,
+                    chapters: report.chapters
+                )
+                return .verified(VerifiedRecommendationBook(
+                    recommendedBook: enriched,
+                    resolvedBook: report.book,
+                    source: source,
+                    chapters: report.chapters,
+                    isCompleteTOC: report.isCompleteTOC,
+                    usedCache: false
+                ))
+            } else {
+                circuitBreaker.recordFailure(source.bookSourceUrl)
+                failedURLs.append(source.bookSourceUrl)
+            }
+        }
+
+        // 3. Fast-search fallback pool with early-exit (bounded concurrency)
+        let remainingSearchSources = fastSearchPool.filter {
+            !triedSources.contains($0.bookSourceUrl) && !circuitBreaker.isTripped($0.bookSourceUrl)
+        }
+        guard !Task.isCancelled, !remainingSearchSources.isEmpty else {
+            return Task.isCancelled ? .cancelled : .discarded(book.id, failedURLs)
+        }
+
+        let fallbackResult: VerifiedRecommendationBook?
+        do {
+            fallbackResult = try await fallbackLimiter.withPermit {
+                await searchFallbackWithDeadline(
+                    book: book,
+                    sources: remainingSearchSources,
+                    enabledByURL: enabledByURL,
+                    hostLimiter: hostLimiter,
+                    circuitBreaker: circuitBreaker
+                )
+            }
+        } catch {
+            return .cancelled
+        }
+
+        if Task.isCancelled { return .cancelled }
+        if let verified = fallbackResult {
+            return .verified(verified)
+        }
+        return .discarded(book.id, failedURLs)
+    }
+
+    private func probeOriginWithLimiter(
+        searchBook: SearchBook,
+        source: BookSource,
+        hostLimiter: HostConcurrencyLimiter
+    ) async -> BookDetailAndChaptersReport? {
+        let service = bookService
+        let deadline = probeHardDeadline
+        do {
+            return try await hostLimiter.withPermit(for: searchBook.bookURL) {
+                await withTaskGroup(of: BookDetailAndChaptersReport?.self) { group in
+                    group.addTask {
+                        await service.loadDetailAndChapters(
+                            searchBook: searchBook,
+                            source: source,
+                            maxTocPages: 1
+                        )
+                    }
+                    group.addTask {
+                        try? await Task.sleep(nanoseconds: UInt64(deadline * 1_000_000_000))
+                        return nil
+                    }
+                    let first = await group.next() ?? nil
+                    group.cancelAll()
+                    return first
+                }
+            }
+        } catch {
+            return nil
+        }
+    }
+
+    private func searchFallbackWithDeadline(
+        book: RecommendedBook,
+        sources: [BookSource],
+        enabledByURL: [String: BookSource],
+        hostLimiter: HostConcurrencyLimiter,
+        circuitBreaker: VerificationCircuitBreaker
+    ) async -> VerifiedRecommendationBook? {
+        let deadline = fallbackHardDeadline
+        return await withTaskGroup(of: VerifiedRecommendationBook?.self) { group in
+            group.addTask {
+                await searchFallbackFirstValid(
+                    book: book,
+                    sources: sources,
+                    enabledByURL: enabledByURL,
+                    hostLimiter: hostLimiter,
+                    circuitBreaker: circuitBreaker
+                )
+            }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: UInt64(deadline * 1_000_000_000))
+                return nil
+            }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first
+        }
+    }
+
+    private func searchFallbackFirstValid(
+        book: RecommendedBook,
+        sources: [BookSource],
+        enabledByURL: [String: BookSource],
+        hostLimiter: HostConcurrencyLimiter,
+        circuitBreaker: VerificationCircuitBreaker
+    ) async -> VerifiedRecommendationBook? {
+        let cleanTitle = BookSourceSwitchService.cleanBookTitle(book.name)
+        let query = cleanTitle.isEmpty ? book.name : cleanTitle
+        let targetName = RecommendationAggregator.normalizedBookToken(query)
+        let targetAuthor = RecommendationAggregator.normalizedBookToken(
+            RecommendationAggregator.cleanedAuthor(book.author)
+        )
+        guard !targetName.isEmpty else { return nil }
+
+        let stream = searchService.searchOutcomes(
+            keyword: query,
+            page: 1,
+            sources: sources,
+            maximumConcurrentSources: min(10, sources.count)
+        )
+
+        var triedBookKeys = Set<String>()
+        for await outcome in stream {
+            if Task.isCancelled { return nil }
+            for candidate in outcome.books {
+                if Task.isCancelled { return nil }
+                let candClean = BookSourceSwitchService.cleanBookTitle(candidate.name)
+                let candName = RecommendationAggregator.normalizedBookToken(candClean)
+                guard candName == targetName else { continue }
+                let candAuthor = RecommendationAggregator.normalizedBookToken(
+                    RecommendationAggregator.cleanedAuthor(candidate.author)
+                )
+                if !targetAuthor.isEmpty && !candAuthor.isEmpty {
+                    let authorMatches = candAuthor == targetAuthor
+                        || candAuthor.contains(targetAuthor)
+                        || targetAuthor.contains(candAuthor)
+                    guard authorMatches else { continue }
+                }
+
+                let key = candidate.origin + "|" + candidate.bookURL
+                guard triedBookKeys.insert(key).inserted,
+                      let source = enabledByURL[candidate.origin],
+                      !circuitBreaker.isTripped(source.bookSourceUrl) else { continue }
+
+                let report = await probeOriginWithLimiter(
+                    searchBook: candidate,
+                    source: source,
+                    hostLimiter: hostLimiter
+                )
+                if Task.isCancelled { return nil }
+
+                if let report, report.hasReadableChapters,
+                   !report.diagnostics.contains(where: { $0.code == "toc.cancelled" }) {
+                    circuitBreaker.recordSuccess(source.bookSourceUrl)
+                    let verifiedOrigin = RecommendationOrigin(
+                        sourceURL: source.bookSourceUrl,
+                        sourceName: source.bookSourceName,
+                        bookURL: report.book.bookUrl,
+                        kindTitle: book.primaryOrigin.kindTitle
+                    )
+                    let enriched = Self.enrichVerifiedBook(
+                        book,
+                        verifiedOrigin: verifiedOrigin,
+                        detailBook: report.book,
+                        chapters: report.chapters
+                    )
+                    return VerifiedRecommendationBook(
+                        recommendedBook: enriched,
+                        resolvedBook: report.book,
+                        source: source,
+                        chapters: report.chapters,
+                        isCompleteTOC: report.isCompleteTOC,
+                        usedCache: false
+                    )
+                } else {
+                    circuitBreaker.recordFailure(source.bookSourceUrl)
+                }
+            }
+        }
+        return nil
+    }
+
+    public static func prioritizeCandidates(
+        _ candidates: [RecommendedBook],
+        enabledByURL: [String: BookSource],
+        resolvedOrigins: [String: ResolvedBookOrigin],
+        cacheTTL: TimeInterval,
+        now: Date = Date()
+    ) -> [RecommendedBook] {
+        var cached: [RecommendedBook] = []
+        var preflightWave: [RecommendedBook] = []
+        var seenPreflightSources = Set<String>()
+        var knownRest: [RecommendedBook] = []
+        var searchOnly: [RecommendedBook] = []
+
+        for book in candidates {
+            if cacheTTL > 0,
+               let saved = resolvedOrigins[book.id],
+               now.timeIntervalSince(saved.updatedAt) < cacheTTL,
+               enabledByURL[saved.sourceURL] != nil {
+                cached.append(book)
+                continue
+            }
+
+            let primaryRealSource: String? = ([book.primaryOrigin] + book.candidateOrigins)
+                .first { $0.sourceURL != JinjiangRankingProvider.virtualSourceURL && enabledByURL[$0.sourceURL] != nil }?
+                .sourceURL
+
+            if let sourceURL = primaryRealSource {
+                if seenPreflightSources.insert(sourceURL).inserted {
+                    preflightWave.append(book)
+                } else {
+                    knownRest.append(book)
+                }
+            } else {
+                searchOnly.append(book)
+            }
+        }
+
+        // Interleave search-only external books (e.g., unmatched Jinjiang titles) gently after preflight wave
+        // so known-origin books fill the initial screen rapidly while external books also stream in continuously.
+        var combined: [RecommendedBook] = []
+        combined.reserveCapacity(candidates.count)
+        combined.append(contentsOf: cached)
+        combined.append(contentsOf: preflightWave)
+
+        var kIdx = 0
+        var sIdx = 0
+        while kIdx < knownRest.count || sIdx < searchOnly.count {
+            for _ in 0..<4 where kIdx < knownRest.count {
+                combined.append(knownRest[kIdx])
+                kIdx += 1
+            }
+            if sIdx < searchOnly.count {
+                combined.append(searchOnly[sIdx])
+                sIdx += 1
+            }
+        }
+        return combined
+    }
+
+    private static func buildFastSearchPool(
+        sources: [BookSource],
+        sourceHealth: [String: SourceHealthRecord],
+        limit: Int,
+        now: Date
+    ) -> [BookSource] {
+        guard limit > 0 else { return [] }
+        func isComplex(_ source: BookSource) -> Bool {
+            let template = (source.searchUrl ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return template.hasPrefix("@js:") || template.hasPrefix("<js>") || template.contains("webview") || template.contains("webjs")
+        }
+        let searchable = sources.filter {
+            $0.searchUrl?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+                && $0.ruleToc?.chapterList?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+        }
+        let sorted = searchable.sorted { lhs, rhs in
+            let lh = sourceHealth[lhs.bookSourceUrl]?.priorityScore(now: now) ?? 0
+            let rh = sourceHealth[rhs.bookSourceUrl]?.priorityScore(now: now) ?? 0
+            if lh != rh { return lh > rh }
+            let lc = isComplex(lhs)
+            let rc = isComplex(rhs)
+            if lc != rc { return !lc }
+            if lhs.customOrder != rhs.customOrder { return lhs.customOrder < rhs.customOrder }
+            return lhs.bookSourceName.localizedStandardCompare(rhs.bookSourceName) == .orderedAscending
+        }
+        return Array(sorted.prefix(limit))
+    }
+
+    private static func promotingOrigin(_ origin: RecommendationOrigin, on book: RecommendedBook) -> RecommendedBook {
+        var updated = book
+        updated.primaryOrigin = origin
+        var origins = updated.candidateOrigins.filter { $0.sourceURL != origin.sourceURL }
+        origins.insert(origin, at: 0)
+        updated.candidateOrigins = origins
+        return updated
+    }
+
+    private static func enrichVerifiedBook(
+        _ book: RecommendedBook,
+        verifiedOrigin: RecommendationOrigin,
+        detailBook: Book,
+        chapters: [BookChapter]
+    ) -> RecommendedBook {
+        var updated = promotingOrigin(verifiedOrigin, on: book)
+        if updated.coverURL == nil, let cover = RecommendationAggregator.validCoverURL(detailBook.coverUrl) {
+            updated.coverURL = cover
+        }
+        if let intro = RecommendationAggregator.validIntro(detailBook.intro),
+           intro.count > (updated.intro?.count ?? 0) {
+            updated.intro = intro
+        }
+        if let latest = chapters.last(where: { !$0.isVolume })?.title ?? detailBook.latestChapterTitle,
+           !latest.isEmpty {
+            updated.latestChapterTitle = latest
+        }
+        if (updated.kind?.isEmpty ?? true), let kind = detailBook.kind, !kind.isEmpty {
+            updated.kind = kind
+        }
+        if let parsedWC = RecommendationAggregator.extractWordCount(
+            rawWordCount: detailBook.wordCount,
+            kind: detailBook.kind,
+            intro: detailBook.intro
+        ), parsedWC.estimate > updated.estimatedWordCount {
+            updated.wordCount = parsedWC.display
+        }
+        if updated.serialStatus == .unknown {
+            let inferred = RecommendationAggregator.extractSerialStatus(
+                kind: detailBook.kind ?? updated.kind,
+                intro: detailBook.intro ?? updated.intro,
+                latestChapter: updated.latestChapterTitle,
+                kindTitle: verifiedOrigin.kindTitle
+            )
+            if inferred != .unknown {
+                updated.serialStatus = inferred
+            }
+        }
+        return updated
     }
 }
 
