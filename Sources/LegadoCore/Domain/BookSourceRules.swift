@@ -93,7 +93,31 @@ public struct BookInfoRule: Codable, Hashable, Sendable {
     public var canReName: String?
     public var downloadUrls: String?
 
-    public init() {}
+    public init(
+        name: String? = nil,
+        author: String? = nil,
+        intro: String? = nil,
+        kind: String? = nil,
+        lastChapter: String? = nil,
+        updateTime: String? = nil,
+        coverUrl: String? = nil,
+        tocUrl: String? = nil,
+        wordCount: String? = nil,
+        canReName: String? = nil,
+        downloadUrls: String? = nil
+    ) {
+        self.name = name
+        self.author = author
+        self.intro = intro
+        self.kind = kind
+        self.lastChapter = lastChapter
+        self.updateTime = updateTime
+        self.coverUrl = coverUrl
+        self.tocUrl = tocUrl
+        self.wordCount = wordCount
+        self.canReName = canReName
+        self.downloadUrls = downloadUrls
+    }
 }
 
 public struct TocRule: Codable, Hashable, Sendable {
@@ -108,7 +132,17 @@ public struct TocRule: Codable, Hashable, Sendable {
     public var updateTime: String?
     public var nextTocUrl: String?
 
-    public init() {}
+    public init(
+        chapterList: String? = nil,
+        chapterName: String? = nil,
+        chapterUrl: String? = nil,
+        nextTocUrl: String? = nil
+    ) {
+        self.chapterList = chapterList
+        self.chapterName = chapterName
+        self.chapterUrl = chapterUrl
+        self.nextTocUrl = nextTocUrl
+    }
 }
 
 public struct ContentRule: Codable, Hashable, Sendable {
