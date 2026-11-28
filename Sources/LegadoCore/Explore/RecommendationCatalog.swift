@@ -967,22 +967,20 @@ public struct JinjiangRankingProvider: Sendable {
             guard let cells = try? row.select("td"), cells.size() >= 5 else { continue }
             let author = ((try? cells.get(0).text()) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let titleCell = cells.get(1)
-            let link = try? titleCell.select("a").first()
-            let rawName = ((try? link?.text()) ?? (try? titleCell.text()) ?? "")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !rawName.isEmpty else { continue }
-            let href = ((try? link?.attr("href")) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let link = try? titleCell.select("a").first() else { continue }
+            let rawName = ((try? link.text()) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !rawName.isEmpty, rawName != "作品" else { continue }
+            let href = ((try? link.attr("href")) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !href.isEmpty else { continue }
             let bookURL: String
             if href.hasPrefix("http://") || href.hasPrefix("https://") {
                 bookURL = href
-            } else if !href.isEmpty {
+            } else {
                 let slash = href.hasPrefix("/") ? "" : "/"
                 bookURL = "https://www.jjwxc.net\(slash)\(href)"
-            } else {
-                bookURL = "\(virtualSourceURL)/\(rawName)"
             }
 
-            let tooltip = ((try? link?.attr("title")) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let tooltip = ((try? link.attr("title")) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let typeText = ((try? cells.get(2).text()) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let progressText = ((try? cells.get(3).text()) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let wordCountText = ((try? cells.get(4).text()) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
