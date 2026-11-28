@@ -1,8 +1,15 @@
 import SwiftUI
 
 struct ExploreView: View {
+    private enum Mode: String, CaseIterable {
+        case recommendations = "分类推荐"
+        case sources = "按书源"
+    }
+
     @EnvironmentObject private var sourceLibrary: SourceLibraryModel
+    @EnvironmentObject private var recommendations: RecommendationViewModel
     @Environment(\.colorScheme) private var colorScheme
+    @State private var mode: Mode = .recommendations
 
     private var sources: [BookSource] {
         sourceLibrary.sources
@@ -17,26 +24,35 @@ struct ExploreView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 header
-                VStack(spacing: 0) {
-                    introduction
-                    sectionHeading
-                        .padding(.top, 24)
-                        .padding(.bottom, sources.isEmpty ? 0 : 10)
-                    if sources.isEmpty {
-                        emptyState
-                    } else {
-                        LazyVStack(spacing: 8) {
-                            ForEach(Array(sources.enumerated()), id: \.element.id) { index, source in
-                                NavigationLink { ExploreSourceView(source: source) } label: {
-                                    ExploreSourceRow(source: source, position: index)
+                modeSwitcher
+                    .padding(.horizontal, 20)
+                    .padding(.bottom, 16)
+                if mode == .recommendations {
+                    RecommendationHomeSection()
+                        .padding(.horizontal, 20)
+                        .padding(.bottom, 28)
+                } else {
+                    VStack(spacing: 0) {
+                        introduction
+                        sectionHeading
+                            .padding(.top, 24)
+                            .padding(.bottom, sources.isEmpty ? 0 : 10)
+                        if sources.isEmpty {
+                            emptyState
+                        } else {
+                            LazyVStack(spacing: 8) {
+                                ForEach(Array(sources.enumerated()), id: \.element.id) { index, source in
+                                    NavigationLink { ExploreSourceView(source: source) } label: {
+                                        ExploreSourceRow(source: source, position: index)
+                                    }
+                                    .buttonStyle(.plain)
                                 }
-                                .buttonStyle(.plain)
                             }
                         }
                     }
+                    .padding(.horizontal, sources.isEmpty ? 24 : 20)
+                    .padding(.bottom, 28)
                 }
-                .padding(.horizontal, sources.isEmpty ? 24 : 20)
-                .padding(.bottom, 28)
             }
             .frame(maxWidth: 620)
             .frame(maxWidth: .infinity)
@@ -55,6 +71,36 @@ struct ExploreView: View {
                 }
         }
         .navigationBarHidden(true)
+    }
+
+    private var modeSwitcher: some View {
+        HStack(spacing: 6) {
+            ForEach(Mode.allCases, id: \.self) { item in
+                Button {
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        mode = item
+                    }
+                } label: {
+                    Text(item.rawValue)
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 9)
+                        .background {
+                            if mode == item {
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .fill(ReadingTheme.surface)
+                                    .shadow(color: .black.opacity(0.06), radius: 5, y: 2)
+                            }
+                        }
+                        .foregroundStyle(mode == item ? ReadingTheme.ink : ReadingTheme.ink.opacity(0.55))
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier(item == .recommendations ? "explore.mode.recommendations" : "explore.mode.sources")
+                .accessibilityAddTraits(mode == item ? .isSelected : [])
+            }
+        }
+        .padding(4)
+        .background(ReadingTheme.groupedCanvas, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
     }
 
     private var header: some View {

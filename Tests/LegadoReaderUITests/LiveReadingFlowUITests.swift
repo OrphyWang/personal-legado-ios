@@ -224,8 +224,44 @@ final class LiveReadingFlowUITests: XCTestCase {
         }
         if app.tabBars.buttons["发现"].waitForExistence(timeout: 10) {
             app.tabBars.buttons["发现"].tap()
-            Thread.sleep(forTimeInterval: 2.0)
-            attach("05-explore-bookstore")
+            XCTAssertTrue(app.buttons["explore.mode.recommendations"].waitForExistence(timeout: 10))
+            XCTAssertTrue(app.buttons["explore.mode.sources"].exists)
+            XCTAssertTrue(app.buttons["recommend.updateAll"].exists)
+            Thread.sleep(forTimeInterval: 1.5)
+            attach("05-recommend-home")
+
+            // Scroll down to showcase 女频与纯爱 (古代言情/现代言情/纯爱耽美/浪漫青春/百合)
+            app.swipeUp()
+            Thread.sleep(forTimeInterval: 0.8)
+            attach("05b-recommend-female-sections")
+            app.swipeDown()
+            Thread.sleep(forTimeInterval: 0.8)
+
+            // Open 武侠仙侠 category, verify manual-update prompt (no auto-fetch), then tap 更新本类
+            let xianxiaCard = app.buttons["recommend.category.xianxia"]
+            if !xianxiaCard.isHittable {
+                app.swipeUp()
+            }
+            XCTAssertTrue(xianxiaCard.waitForExistence(timeout: 10))
+            xianxiaCard.tap()
+            let updateCTA = app.buttons["recommend.updateCategoryCTA"]
+            XCTAssertTrue(updateCTA.waitForExistence(timeout: 10), "Expected manual-update prompt before clicking update")
+            updateCTA.tap()
+
+            // Wait for concurrent multi-source aggregation to finish and display deduplicated books
+            let multiSourceBadge = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "源推荐")).firstMatch
+            XCTAssertTrue(multiSourceBadge.waitForExistence(timeout: 90), "Expected aggregated books after manual update")
+            Thread.sleep(forTimeInterval: 1.5)
+            attach("06-recommend-category-updated")
+
+            // Go back to 发现 and switch to 按书源 to verify original source-browse list stays intact
+            if app.navigationBars["武侠仙侠"].exists {
+                app.navigationBars["武侠仙侠"].buttons.element(boundBy: 0).tap()
+            }
+            XCTAssertTrue(app.buttons["explore.mode.sources"].waitForExistence(timeout: 10))
+            app.buttons["explore.mode.sources"].tap()
+            Thread.sleep(forTimeInterval: 1.5)
+            attach("07-explore-by-source")
         }
     }
 

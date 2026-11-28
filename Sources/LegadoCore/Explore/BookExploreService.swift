@@ -56,7 +56,8 @@ public struct BookExploreService: Sendable {
     public func explore(
         source: BookSource,
         kind: ExploreKind,
-        page: Int = 1
+        page: Int = 1,
+        timeoutLimit: TimeInterval? = nil
     ) async -> SourceSearchOutcome {
         guard let template = kind.navigableURL else {
             return failure(source, code: "explore.url", message: "发现分类缺少 URL", rule: kind.title)
@@ -68,7 +69,7 @@ public struct BookExploreService: Sendable {
         let rules = resolvedRules(source) ?? .init()
         let listRule = rules.bookList ?? ""
         do {
-            let prepared = try await RuleExecutionWorker.run {
+            var prepared = try await RuleExecutionWorker.run {
                 try urlBuilder.prepare(
                     template,
                     context: .init(page: page, source: source),
@@ -76,7 +77,10 @@ public struct BookExploreService: Sendable {
                     defaultHeaders: BookSourceHeaderResolver().resolve(source)
                 )
             }
-            let timeout = min(max(Double(source.respondTime) / 1_000, 5), 180)
+            if let timeoutLimit, timeoutLimit <= 6 {
+                prepared.retry = 0
+            }
+            let timeout = timeoutLimit ?? min(max(Double(source.respondTime) / 1_000, 5), 180)
             let response = try await networkPolicy.execute(
                 prepared,
                 source: source,

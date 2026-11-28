@@ -9,6 +9,7 @@ struct LegadoApp: App {
     @StateObject private var readingActivity: ReadingActivityModel
     @StateObject private var rssLibrary: RSSLibraryModel
     @StateObject private var ruleSubscriptions: RuleSubscriptionModel
+    @StateObject private var recommendations: RecommendationViewModel
 
     init() {
         AppDiagnostics.shared.start()
@@ -28,6 +29,7 @@ struct LegadoApp: App {
             : ReadingActivityModel.live())
         _rssLibrary = StateObject(wrappedValue: RSSLibraryModel.live())
         _ruleSubscriptions = StateObject(wrappedValue: RuleSubscriptionModel())
+        _recommendations = StateObject(wrappedValue: RecommendationViewModel.live())
     }
 
     var body: some Scene {
@@ -39,6 +41,7 @@ struct LegadoApp: App {
                 .environmentObject(readingActivity)
                 .environmentObject(rssLibrary)
                 .environmentObject(ruleSubscriptions)
+                .environmentObject(recommendations)
                 .task {
                     await sourceLibrary.load()
                     if let index = ProcessInfo.processInfo.arguments.firstIndex(of: "-uiAutomationImportURL"),
