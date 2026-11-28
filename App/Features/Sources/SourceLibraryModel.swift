@@ -467,6 +467,96 @@ final class SourceLibraryModel: ObservableObject {
         )
     }
 
+    static let cloudBookSourceFeedURLs: [String] = [
+        "https://cdn.jsdelivr.net/gh/OrphyWang/personal-reader-sources@main/bookSources.json",
+        "https://raw.githubusercontent.com/OrphyWang/personal-reader-sources/main/bookSources.json"
+    ]
+
+    func syncFromCloud(replaceExisting: Bool) async {
+        isWorking = true
+        defer { isWorking = false }
+
+        var fetchedData: Data?
+        var lastError: Error?
+        for rawURL in Self.cloudBookSourceFeedURLs {
+            guard let url = URL(string: rawURL) else { continue }
+            do {
+                var request = URLRequest(url: url)
+                request.timeoutInterval = 20
+                request.cachePolicy = .reloadIgnoringLocalCacheData
+                let response = try await importTransport.data(for: request)
+                if (200...299).contains(response.statusCode), response.data.count > 1_000 {
+                    fetchedData = response.data
+                    break
+                }
+            } catch {
+                lastError = error
+            }
+        }
+
+        guard let data = fetchedData else {
+            notice = .init(
+                kind: .error,
+                title: "云端书源同步失败",
+                detail: lastError?.localizedDescription ?? "无法连接云端书源节点，请检查网络后重试。"
+            )
+            return
+        }
+
+        do {
+            let inspected = try await Task.detached(priority: .userInitiated) { [importer] in
+                try importer.inspect(data)
+            }.value
+            guard inspected.sources.count >= 50 else {
+                notice = .init(
+                    kind: .error,
+                    title: "云端书源校验未通过",
+                    detail: "拉取到的有效书源不足（\(inspected.sources.count) 个），已保留本地书源不变。"
+                )
+                return
+            }
+
+            if replaceExisting {
+                var seenIDs = Set<String>()
+                var refreshed: [BookSource] = []
+                let bookstore = LocalBookstoreCatalog.createBookSource()
+                if seenIDs.insert(bookstore.id).inserted {
+                    refreshed.append(bookstore)
+                }
+                for item in inspected.sources where seenIDs.insert(item.id).inserted {
+                    refreshed.append(item)
+                }
+                try await saveSources(refreshed)
+                notice = .init(
+                    kind: .success,
+                    title: "云端书源换新完成",
+                    detail: "已替换为最新 \(inspected.sources.count) 个实测纯小说源（失效旧源已清理）。"
+                )
+            } else {
+                var updated = sources
+                var inserted = 0
+                var replaced = 0
+                for item in inspected.sources {
+                    if let idx = updated.firstIndex(where: { $0.id == item.id }) {
+                        updated[idx] = item
+                        replaced += 1
+                    } else {
+                        updated.append(item)
+                        inserted += 1
+                    }
+                }
+                try await saveSources(updated)
+                notice = .init(
+                    kind: .success,
+                    title: "云端书源增量同步完成",
+                    detail: "新增 \(inserted) 个，更新 \(replaced) 个最新实测书源。"
+                )
+            }
+        } catch {
+            notice = .init(kind: .error, title: "云端书源同步失败", detail: error.localizedDescription)
+        }
+    }
+
     func importBundledDefaults(_ data: Data, prependSource: BookSource? = nil) async {
         do {
             let result = try await Task.detached(priority: .userInitiated) { [importer] in

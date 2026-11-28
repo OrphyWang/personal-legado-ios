@@ -88,6 +88,43 @@ struct RecommendationCatalogTests {
         #expect(aggregated[1].recommendCount == 1)
     }
 
+    @Test func aggregatorExtractsSerialStatusAndWordCountAcrossSources() throws {
+        var s1 = BookSource(bookSourceUrl: "https://w1.example", bookSourceName: "源1")
+        s1.customOrder = 1
+        var s2 = BookSource(bookSourceUrl: "https://w2.example", bookSourceName: "源2")
+        s2.customOrder = 2
+
+        let kind = ExploreKind(title: "仙侠", url: "/xianxia")
+        let e1 = RecommendationSourceEntry(source: s1, kind: kind, specificity: 3)
+        let e2 = RecommendationSourceEntry(source: s2, kind: kind, specificity: 3)
+
+        var ongoingA = SearchBook(bookURL: "https://w1.example/b/1", origin: s1.bookSourceUrl, originName: s1.bookSourceName, type: 0, name: "长生仙途", author: "甲")
+        ongoingA.kind = "仙侠,连载"
+        var ongoingB = SearchBook(bookURL: "https://w2.example/b/1", origin: s2.bookSourceUrl, originName: s2.bookSourceName, type: 0, name: "长生仙途", author: "甲")
+        ongoingB.wordCount = "362500"
+
+        var doneBook = SearchBook(bookURL: "https://w1.example/b/2", origin: s1.bookSourceUrl, originName: s1.bookSourceName, type: 0, name: "旧世仙录", author: "乙")
+        doneBook.kind = "完结,128.5万字"
+
+        var moneyIntroBook = SearchBook(bookURL: "https://w1.example/b/3", origin: s1.bookSourceUrl, originName: s1.bookSourceName, type: 0, name: "都市首富", author: "丙")
+        moneyIntroBook.intro = "主角开局负债500万，觉醒投资系统走上人生巅峰。"
+
+        let aggregated = RecommendationAggregator.aggregate(collected: [
+            (e1, [ongoingA, doneBook, moneyIntroBook]),
+            (e2, [ongoingB])
+        ])
+
+        #expect(aggregated.count == 3)
+        #expect(aggregated[0].name == "长生仙途")
+        #expect(aggregated[0].serialStatus == .serializing)
+        #expect(aggregated[0].wordCount == "36.3万字")
+        let done = try #require(aggregated.first { $0.name == "旧世仙录" })
+        #expect(done.serialStatus == .completed)
+        #expect(done.wordCount == "128.5万字")
+        let money = try #require(aggregated.first { $0.name == "都市首富" })
+        #expect(money.wordCount == nil)
+    }
+
     @Test func snapshotStorePersistsAndReloadsAtomically() throws {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("RecStoreTests-\(UUID().uuidString)", isDirectory: true)

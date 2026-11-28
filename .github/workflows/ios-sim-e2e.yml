@@ -12,6 +12,29 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Fetch latest verified book sources from cloud feed
+        run: |
+          python3 - <<'PY'
+          import json, pathlib, urllib.request
+          URLS = [
+              "https://raw.githubusercontent.com/OrphyWang/personal-reader-sources/main/bookSources.json",
+              "https://cdn.jsdelivr.net/gh/OrphyWang/personal-reader-sources@main/bookSources.json",
+          ]
+          BAD = ("百度", "词典", "海词", "第一版主")
+          for url in URLS:
+              try:
+                  req = urllib.request.Request(url, headers={"User-Agent": "PersonalReaderCI/1.0"})
+                  with urllib.request.urlopen(req, timeout=20) as resp:
+                      raw = resp.read().decode("utf-8")
+                  arr = json.loads(raw)
+                  if isinstance(arr, list) and len(arr) >= 100 and all(isinstance(s, dict) and s.get("bookSourceType", 0) == 0 and not any(b in str(s.get("bookSourceName", "")) for b in BAD) for s in arr):
+                      pathlib.Path("App/Resources/bookSources.json").write_text(raw, encoding="utf-8")
+                      print(f"Synced {len(arr)} latest verified cloud book sources from {url}")
+                      break
+              except Exception as e:
+                  print(f"Cloud feed warning ({url}): {e}")
+          PY
+
       - name: Select latest Xcode toolchain
         run: |
           LATEST_XCODE=$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -n 1 || true)

@@ -17,6 +17,7 @@ struct SourceManagementView: View {
     @State private var isSelecting = false
     @State private var selectedSourceIDs = Set<String>()
     @State private var confirmsBatchDelete = false
+    @State private var showsCloudSyncOptions = false
     @AppStorage("bookSourceSort") private var sortMode = "manual"
     @AppStorage("bookSourceSortDescending") private var sortDescending = false
 
@@ -64,6 +65,8 @@ struct SourceManagementView: View {
                     bottomBalance: 116
                 ) {
                     Menu {
+                        Button("同步云端最新活源", systemImage: "arrow.triangle.2.circlepath") { showsCloudSyncOptions = true }
+                        Divider()
                         Button("新建书源", systemImage: "plus") { showsNewSource = true }
                         Button("从文件导入", systemImage: "doc.badge.plus", action: presentFileImporter)
                         Button("URL 或粘贴 JSON", systemImage: "link.badge.plus") { showsTextImporter = true }
@@ -82,6 +85,31 @@ struct SourceManagementView: View {
             } else {
                 List {
                     Section {
+                        Button {
+                            showsCloudSyncOptions = true
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
+                                    .font(.title3)
+                                    .foregroundStyle(ReadingTheme.accent)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("同步云端最新活源")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(.primary)
+                                    Text("每周云端自动验活，可一键替换失效旧源")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.tertiary)
+                            }
+                            .padding(.vertical, 2)
+                        }
+                        .disabled(library.isWorking)
+                        .accessibilityIdentifier("sources.cloudSync")
+
                         Picker("分组", selection: $selectedGroup) {
                             Text("全部").tag(String?.none)
                             Text("未分组").tag(String?.some(""))
@@ -158,6 +186,8 @@ struct SourceManagementView: View {
             }
             ToolbarItem(placement: .primaryAction) {
                 Menu("更多", systemImage: "ellipsis") {
+                    Button("同步云端最新活源", systemImage: "arrow.triangle.2.circlepath") { showsCloudSyncOptions = true }
+                    Divider()
                     Button("新建书源", systemImage: "plus") { showsNewSource = true }
                     Button("二维码导入", systemImage: "qrcode.viewfinder") { showsQRImporter = true }
                     Button("从文件导入", systemImage: "doc.badge.plus", action: presentFileImporter)
@@ -222,6 +252,17 @@ struct SourceManagementView: View {
             Button("取消", role: .cancel) {}
         } message: {
             Text("将删除已选的 \(selectedSourceIDs.count) 个书源，无法撤销。")
+        }
+        .confirmationDialog("同步云端最新纯小说源", isPresented: $showsCloudSyncOptions, titleVisibility: .visible) {
+            Button("覆盖换新（推荐，清理失效旧源）") {
+                Task { await library.syncFromCloud(replaceExisting: true) }
+            }
+            Button("仅增量补充（保留当前自定义源）") {
+                Task { await library.syncFromCloud(replaceExisting: false) }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("从云端仓库拉取本周最新实测存活的纯小说书源，支持主备 CDN 自动切换。")
         }
         .sheet(isPresented: $showsNewSource) { SourceEditorView().environmentObject(library) }
         .sheet(isPresented: $showsQRImporter) {

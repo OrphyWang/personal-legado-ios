@@ -166,6 +166,20 @@ public struct RecommendationOrigin: Codable, Equatable, Hashable, Sendable {
     }
 }
 
+public enum RecommendationBookStatus: String, CaseIterable, Codable, Equatable, Hashable, Sendable {
+    case serializing = "serializing"
+    case completed = "completed"
+    case unknown = "unknown"
+
+    public var displayTitle: String {
+        switch self {
+        case .serializing: return "连载"
+        case .completed: return "完结"
+        case .unknown: return "未知"
+        }
+    }
+}
+
 public struct RecommendedBook: Identifiable, Codable, Equatable, Sendable {
     public var id: String
     public var name: String
@@ -174,6 +188,8 @@ public struct RecommendedBook: Identifiable, Codable, Equatable, Sendable {
     public var intro: String?
     public var kind: String?
     public var latestChapterTitle: String?
+    public var wordCount: String?
+    public var serialStatus: RecommendationBookStatus
     public var primaryOrigin: RecommendationOrigin
     public var candidateOrigins: [RecommendationOrigin]
     public var sourceOrder: Int
@@ -186,6 +202,8 @@ public struct RecommendedBook: Identifiable, Codable, Equatable, Sendable {
         intro: String? = nil,
         kind: String? = nil,
         latestChapterTitle: String? = nil,
+        wordCount: String? = nil,
+        serialStatus: RecommendationBookStatus = .unknown,
         primaryOrigin: RecommendationOrigin,
         candidateOrigins: [RecommendationOrigin],
         sourceOrder: Int = 0
@@ -197,9 +215,32 @@ public struct RecommendedBook: Identifiable, Codable, Equatable, Sendable {
         self.intro = intro
         self.kind = kind
         self.latestChapterTitle = latestChapterTitle
+        self.wordCount = wordCount
+        self.serialStatus = serialStatus
         self.primaryOrigin = primaryOrigin
         self.candidateOrigins = candidateOrigins
         self.sourceOrder = sourceOrder
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, author, coverURL, intro, kind, latestChapterTitle, wordCount, serialStatus
+        case primaryOrigin, candidateOrigins, sourceOrder
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        author = try c.decode(String.self, forKey: .author)
+        coverURL = try c.decodeIfPresent(String.self, forKey: .coverURL)
+        intro = try c.decodeIfPresent(String.self, forKey: .intro)
+        kind = try c.decodeIfPresent(String.self, forKey: .kind)
+        latestChapterTitle = try c.decodeIfPresent(String.self, forKey: .latestChapterTitle)
+        wordCount = try c.decodeIfPresent(String.self, forKey: .wordCount)
+        serialStatus = try c.decodeIfPresent(RecommendationBookStatus.self, forKey: .serialStatus) ?? .unknown
+        primaryOrigin = try c.decode(RecommendationOrigin.self, forKey: .primaryOrigin)
+        candidateOrigins = try c.decode([RecommendationOrigin].self, forKey: .candidateOrigins)
+        sourceOrder = try c.decodeIfPresent(Int.self, forKey: .sourceOrder) ?? 0
     }
 
     public var recommendCount: Int {
@@ -219,6 +260,7 @@ public struct RecommendedBook: Identifiable, Codable, Equatable, Sendable {
         book.coverURL = coverURL
         book.intro = intro
         book.kind = kind
+        book.wordCount = wordCount
         book.latestChapterTitle = latestChapterTitle
         book.originOrder = sourceOrder
         book.origins = Set(candidateOrigins.map(\.sourceURL))
@@ -786,9 +828,18 @@ public struct RecommendationAggregator: Sendable {
             var intro: String?
             var kind: String?
             var latestChapterTitle: String?
+            var wordCount: String?
+            var wordCountEstimate: Double
+            var completedVotes: Int
+            var serializingVotes: Int
             var primaryOrigin: RecommendationOrigin
             var originsBySource: [String: RecommendationOrigin]
             var bestOrder: Int
+
+            var resolvedStatus: RecommendationBookStatus {
+                if completedVotes == 0 && serializingVotes == 0 { return .unknown }
+                return completedVotes >= serializingVotes ? .completed : .serializing
+            }
         }
 
         var buckets: [String: Bucket] = [:]
@@ -819,10 +870,26 @@ public struct RecommendationAggregator: Sendable {
                 let candidateIntro = validIntro(book.intro)
                 let candidateChapter = book.latestChapterTitle?.trimmingCharacters(in: .whitespacesAndNewlines)
                 let candidateKind = book.kind?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let parsedWordCount = extractWordCount(
+                    rawWordCount: book.wordCount,
+                    kind: candidateKind,
+                    intro: candidateIntro
+                )
+                let parsedStatus = extractSerialStatus(
+                    kind: candidateKind,
+                    intro: candidateIntro,
+                    latestChapter: candidateChapter,
+                    kindTitle: entry.kind.title
+                )
+                let compVote = parsedStatus == .completed ? 1 : 0
+                let serVote = parsedStatus == .serializing ? 1 : 0
 
                 if var existing = buckets[key] {
-                    if existing.originsBySource[sourceURL] == nil {
+                    let isNewSource = existing.originsBySource[sourceURL] == nil
+                    if isNewSource {
                         existing.originsBySource[sourceURL] = origin
+                        existing.completedVotes += compVote
+                        existing.serializingVotes += serVote
                     }
                     if existing.coverURL == nil, let candidateCover {
                         existing.coverURL = candidateCover
@@ -835,6 +902,10 @@ public struct RecommendationAggregator: Sendable {
                     }
                     if (existing.kind?.isEmpty ?? true), let candidateKind, !candidateKind.isEmpty {
                         existing.kind = candidateKind
+                    }
+                    if let wc = parsedWordCount, wc.estimate > existing.wordCountEstimate {
+                        existing.wordCount = wc.display
+                        existing.wordCountEstimate = wc.estimate
                     }
                     if order < existing.bestOrder {
                         existing.bestOrder = order
@@ -852,6 +923,10 @@ public struct RecommendationAggregator: Sendable {
                         intro: candidateIntro,
                         kind: candidateKind?.isEmpty == true ? nil : candidateKind,
                         latestChapterTitle: candidateChapter?.isEmpty == true ? nil : candidateChapter,
+                        wordCount: parsedWordCount?.display,
+                        wordCountEstimate: parsedWordCount?.estimate ?? 0,
+                        completedVotes: compVote,
+                        serializingVotes: serVote,
                         primaryOrigin: origin,
                         originsBySource: [sourceURL: origin],
                         bestOrder: order
@@ -876,11 +951,17 @@ public struct RecommendationAggregator: Sendable {
             for (srcURL, origin) in orphan.originsBySource where target.originsBySource[srcURL] == nil {
                 target.originsBySource[srcURL] = origin
             }
+            target.completedVotes += orphan.completedVotes
+            target.serializingVotes += orphan.serializingVotes
             if target.coverURL == nil { target.coverURL = orphan.coverURL }
             if let intro = orphan.intro, intro.count > (target.intro?.count ?? 0) {
                 target.intro = intro
             }
             if target.latestChapterTitle == nil { target.latestChapterTitle = orphan.latestChapterTitle }
+            if orphan.wordCountEstimate > target.wordCountEstimate {
+                target.wordCount = orphan.wordCount
+                target.wordCountEstimate = orphan.wordCountEstimate
+            }
             buckets[candidates[0]] = target
             foldedKeys.insert(key)
         }
@@ -901,6 +982,8 @@ public struct RecommendationAggregator: Sendable {
                 intro: bucket.intro,
                 kind: bucket.kind,
                 latestChapterTitle: bucket.latestChapterTitle,
+                wordCount: bucket.wordCount,
+                serialStatus: bucket.resolvedStatus,
                 primaryOrigin: bucket.primaryOrigin,
                 candidateOrigins: origins,
                 sourceOrder: bucket.bestOrder
@@ -918,6 +1001,125 @@ public struct RecommendationAggregator: Sendable {
             }
             return lhs.sourceOrder < rhs.sourceOrder
         }
+    }
+
+    public static func extractSerialStatus(
+        kind: String?,
+        intro: String?,
+        latestChapter: String?,
+        kindTitle: String
+    ) -> RecommendationBookStatus {
+        let primaryText = [kind, kindTitle].compactMap { $0 }.joined(separator: " ")
+        let introText = intro ?? ""
+        let chapterText = latestChapter ?? ""
+
+        let completedMarkers = ["已完结", "完结", "完本", "全本", "已完成"]
+        let serialMarkers = ["连载中", "连载", "更新中", "新书上传"]
+
+        if completedMarkers.contains(where: { primaryText.contains($0) }) {
+            return .completed
+        }
+        if serialMarkers.contains(where: { primaryText.contains($0) }) {
+            return .serializing
+        }
+        if introText.contains("状态：完") || introText.contains("状态:完")
+            || introText.contains("已完结") || introText.contains("已完本")
+            || chapterText.contains("大结局") || chapterText.contains("完本感言")
+            || chapterText.contains("全书完") || chapterText.contains("终章") {
+            return .completed
+        }
+        if introText.contains("状态：连载") || introText.contains("状态:连载") || introText.contains("连载中") {
+            return .serializing
+        }
+        return .unknown
+    }
+
+    public static func extractWordCount(
+        rawWordCount: String?,
+        kind: String?,
+        intro: String?
+    ) -> (display: String, estimate: Double)? {
+        if let raw = rawWordCount?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
+            if let parsed = parseWordCountString(raw) {
+                return parsed
+            }
+        }
+        if let kind = kind?.trimmingCharacters(in: .whitespacesAndNewlines), !kind.isEmpty {
+            if let parsed = findEmbeddedWordCount(in: kind, allowBareWan: true) {
+                return parsed
+            }
+        }
+        if let intro = intro?.trimmingCharacters(in: .whitespacesAndNewlines), !intro.isEmpty {
+            if let parsed = findEmbeddedWordCount(in: intro, allowBareWan: false) {
+                return parsed
+            }
+        }
+        return nil
+    }
+
+    private static func parseWordCountString(_ raw: String) -> (display: String, estimate: Double)? {
+        let cleaned = raw
+            .replacingOccurrences(of: "字数：", with: "")
+            .replacingOccurrences(of: "字数:", with: "")
+            .replacingOccurrences(of: ",", with: "")
+            .replacingOccurrences(of: " ", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return nil }
+
+        if let wan = firstMatch(#"(\d+(?:\.\d+)?)\s*万"#, in: cleaned), let value = Double(wan), value > 0 {
+            let formatted = value.truncatingRemainder(dividingBy: 1) == 0
+                ? "\(Int(value))万字"
+                : String(format: "%.1f万字", value)
+            return (formatted, value * 10_000)
+        }
+        if let pure = firstMatch(#"^(\d+)(?:字)?$"#, in: cleaned), let count = Double(pure), count >= 1_000 {
+            if count >= 10_000 {
+                let wan = count / 10_000.0
+                return (String(format: "%.1f万字", wan), count)
+            }
+            return ("\(Int(count))字", count)
+        }
+        return findEmbeddedWordCount(in: cleaned, allowBareWan: true)
+    }
+
+    private static func findEmbeddedWordCount(in text: String, allowBareWan: Bool) -> (display: String, estimate: Double)? {
+        let wanPattern = allowBareWan
+            ? #"(\d+(?:\.\d+)?)\s*万\s*字?"#
+            : #"(?:字数[:：]?\s*(\d+(?:\.\d+)?)\s*万|(\d+(?:\.\d+)?)\s*万\s*字)"#
+        if let wan = firstNonEmptyCapture(wanPattern, in: text), let value = Double(wan), value > 0, value < 100_000 {
+            let formatted = value.truncatingRemainder(dividingBy: 1) == 0
+                ? "\(Int(value))万字"
+                : String(format: "%.1f万字", value)
+            return (formatted, value * 10_000)
+        }
+        if let explicit = firstMatch(#"字数[:：]?\s*(\d{4,9})"#, in: text), let count = Double(explicit), count >= 1_000 {
+            if count >= 10_000 {
+                return (String(format: "%.1f万字", count / 10_000.0), count)
+            }
+            return ("\(Int(count))字", count)
+        }
+        return nil
+    }
+
+    private static func firstNonEmptyCapture(_ pattern: String, in text: String) -> String? {
+        guard let regex = try? NSRegularExpression(pattern: pattern),
+              let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) else { return nil }
+        for index in 1..<match.numberOfRanges {
+            let nsRange = match.range(at: index)
+            if nsRange.location != NSNotFound, let range = Range(nsRange, in: text) {
+                let value = String(text[range])
+                if !value.isEmpty { return value }
+            }
+        }
+        return nil
+    }
+
+    private static func firstMatch(_ pattern: String, in text: String) -> String? {
+        guard let regex = try? NSRegularExpression(pattern: pattern),
+              let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+              match.numberOfRanges > 1,
+              let range = Range(match.range(at: 1), in: text) else { return nil }
+        return String(text[range])
     }
 
     private static func cleanDisplayTitle(_ raw: String) -> String {

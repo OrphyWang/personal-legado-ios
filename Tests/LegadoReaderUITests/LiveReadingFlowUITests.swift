@@ -251,8 +251,18 @@ final class LiveReadingFlowUITests: XCTestCase {
             // Wait for concurrent multi-source aggregation to finish and display deduplicated books
             let multiSourceBadge = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "源推荐")).firstMatch
             XCTAssertTrue(multiSourceBadge.waitForExistence(timeout: 90), "Expected aggregated books after manual update")
+            XCTAssertTrue(app.buttons["recommend.filter.serializing"].waitForExistence(timeout: 5))
+            XCTAssertTrue(app.buttons["recommend.filter.completed"].exists)
             Thread.sleep(forTimeInterval: 1.5)
             attach("06-recommend-category-updated")
+
+            // Verify serializing / completed status filters work interactively
+            app.buttons["recommend.filter.completed"].tap()
+            Thread.sleep(forTimeInterval: 0.8)
+            attach("06b-recommend-completed-filter")
+            app.buttons["recommend.filter.serializing"].tap()
+            Thread.sleep(forTimeInterval: 0.8)
+            attach("06c-recommend-serializing-filter")
 
             // Go back to 发现 and switch to 按书源 to verify original source-browse list stays intact
             if app.navigationBars["武侠仙侠"].exists {

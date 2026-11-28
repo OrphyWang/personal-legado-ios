@@ -274,9 +274,16 @@ struct RecommendationCategoryDetailView: View {
         case order = "默认顺序"
     }
 
+    enum StatusFilter: String, CaseIterable {
+        case all = "全部状态"
+        case serializing = "连载"
+        case completed = "完本"
+    }
+
     let category: RecommendationCategory
     @EnvironmentObject private var sourceLibrary: SourceLibraryModel
     @EnvironmentObject private var recommendations: RecommendationViewModel
+    @State private var statusFilter: StatusFilter = .all
     @State private var onlyMultiSource = false
     @State private var sortMode: SortMode = .hot
     @State private var filterText = ""
@@ -293,8 +300,24 @@ struct RecommendationCategoryDetailView: View {
         recommendations.sourceCount(for: category, in: sourceLibrary.sources)
     }
 
+    private var serializingCount: Int {
+        (snapshot?.books ?? []).filter { $0.serialStatus == .serializing }.count
+    }
+
+    private var completedCount: Int {
+        (snapshot?.books ?? []).filter { $0.serialStatus == .completed }.count
+    }
+
     private var displayedBooks: [RecommendedBook] {
         var list = snapshot?.books ?? []
+        switch statusFilter {
+        case .all:
+            break
+        case .serializing:
+            list = list.filter { $0.serialStatus == .serializing }
+        case .completed:
+            list = list.filter { $0.serialStatus == .completed }
+        }
         if onlyMultiSource {
             list = list.filter { $0.recommendCount >= 2 }
         }
@@ -344,7 +367,7 @@ struct RecommendationCategoryDetailView: View {
                         ReadingUnavailableView(
                             "没有符合筛选条件的书籍",
                             systemImage: "line.3.horizontal.decrease.circle",
-                            description: Text("试试关闭「仅看多源」或清空筛选关键词。")
+                            description: Text("试试切换「全部」状态、关闭「仅看多源」或清空筛选关键词。")
                         )
                         .padding(.vertical, 40)
                     } else {
@@ -449,63 +472,80 @@ struct RecommendationCategoryDetailView: View {
     }
 
     private func filterAndSortBar(totalCount: Int) -> some View {
-        HStack(spacing: 8) {
-            Button {
-                onlyMultiSource = false
-            } label: {
-                Text("全部 (\(totalCount))")
-                    .font(.caption.weight(.medium))
+        VStack(alignment: .leading, spacing: 8) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    statusChip(title: "全部 (\(totalCount))", target: .all, id: "recommend.filter.all")
+                    statusChip(title: "连载 (\(serializingCount))", target: .serializing, id: "recommend.filter.serializing")
+                    statusChip(title: "完本 (\(completedCount))", target: .completed, id: "recommend.filter.completed")
+                }
+            }
+
+            HStack(spacing: 8) {
+                Button {
+                    onlyMultiSource.toggle()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: onlyMultiSource ? "checkmark.circle.fill" : "flame")
+                            .font(.caption2)
+                        Text("仅看多源力推 (≥2源)")
+                            .font(.caption.weight(.medium))
+                    }
                     .padding(.horizontal, 11)
                     .padding(.vertical, 6)
                     .background(
-                        !onlyMultiSource ? ReadingTheme.accentFill : ReadingTheme.groupedCanvas,
+                        onlyMultiSource ? Color.orange.opacity(0.16) : ReadingTheme.groupedCanvas,
                         in: Capsule()
                     )
-                    .foregroundStyle(!onlyMultiSource ? ReadingTheme.onAccent : ReadingTheme.ink)
-            }
-            .buttonStyle(.plain)
+                    .foregroundStyle(onlyMultiSource ? Color.orange : ReadingTheme.ink)
+                }
+                .buttonStyle(.plain)
 
-            Button {
-                onlyMultiSource = true
-            } label: {
-                Text("多源力推 (≥2源)")
-                    .font(.caption.weight(.medium))
-                    .padding(.horizontal, 11)
-                    .padding(.vertical, 6)
-                    .background(
-                        onlyMultiSource ? ReadingTheme.accentFill : ReadingTheme.groupedCanvas,
-                        in: Capsule()
-                    )
-                    .foregroundStyle(onlyMultiSource ? ReadingTheme.onAccent : ReadingTheme.ink)
-            }
-            .buttonStyle(.plain)
+                Spacer()
 
-            Spacer()
-
-            Menu {
-                ForEach(SortMode.allCases, id: \.self) { mode in
-                    Button {
-                        sortMode = mode
-                    } label: {
-                        if sortMode == mode {
-                            Label(mode.rawValue, systemImage: "checkmark")
-                        } else {
-                            Text(mode.rawValue)
+                Menu {
+                    ForEach(SortMode.allCases, id: \.self) { mode in
+                        Button {
+                            sortMode = mode
+                        } label: {
+                            if sortMode == mode {
+                                Label(mode.rawValue, systemImage: "checkmark")
+                            } else {
+                                Text(mode.rawValue)
+                            }
                         }
                     }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "arrow.up.arrow.down")
+                        Text(sortMode.rawValue)
+                    }
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(ReadingTheme.groupedCanvas, in: Capsule())
                 }
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "arrow.up.arrow.down")
-                    Text(sortMode.rawValue)
-                }
-                .font(.caption.weight(.medium))
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(ReadingTheme.groupedCanvas, in: Capsule())
             }
         }
+    }
+
+    private func statusChip(title: String, target: StatusFilter, id: String) -> some View {
+        Button {
+            statusFilter = target
+        } label: {
+            Text(title)
+                .font(.caption.weight(.medium))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(
+                    statusFilter == target ? ReadingTheme.accentFill : ReadingTheme.groupedCanvas,
+                    in: Capsule()
+                )
+                .foregroundStyle(statusFilter == target ? ReadingTheme.onAccent : ReadingTheme.ink)
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(id)
     }
 
     private var localSearchBar: some View {
@@ -603,7 +643,7 @@ private struct RecommendationBookRow: View {
                         .lineLimit(1)
                 }
 
-                HStack(spacing: 8) {
+                HStack(spacing: 6) {
                     HStack(spacing: 3) {
                         if book.recommendCount >= 2 {
                             Image(systemName: "flame.fill")
@@ -620,8 +660,30 @@ private struct RecommendationBookRow: View {
                         (book.recommendCount >= 2 ? Color.orange.opacity(0.12) : ReadingTheme.groupedCanvas),
                         in: Capsule()
                     )
+                    .fixedSize(horizontal: true, vertical: false)
 
-                    Text("主源：\(book.primaryOrigin.sourceName)")
+                    if book.serialStatus != .unknown {
+                        let isDone = book.serialStatus == .completed
+                        Text(book.serialStatus.displayTitle)
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(isDone ? Color.green : Color.blue)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background((isDone ? Color.green : Color.blue).opacity(0.12), in: Capsule())
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+
+                    if let wc = book.wordCount, !wc.isEmpty {
+                        Text(wc)
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(ReadingTheme.groupedCanvas, in: Capsule())
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+
+                    Text(book.primaryOrigin.sourceName)
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
