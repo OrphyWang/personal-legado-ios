@@ -253,12 +253,13 @@ public struct RecommendedBook: Identifiable, Codable, Equatable, Sendable {
 
     public func toSearchBook(using origin: RecommendationOrigin? = nil) -> SearchBook {
         let selected = origin ?? primaryOrigin
+        let cleanName = BookSourceSwitchService.cleanBookTitle(name)
         var book = SearchBook(
             bookURL: selected.bookURL,
             origin: selected.sourceURL,
             originName: selected.sourceName,
             type: 0,
-            name: name,
+            name: cleanName.isEmpty ? name : cleanName,
             author: author
         )
         book.coverURL = coverURL
@@ -931,7 +932,10 @@ public struct RecommendationAggregator: Sendable {
 
             for book in rawBooks {
                 let cleanName = cleanDisplayTitle(book.name)
-                let cleanAuthor = cleanDisplayAuthor(book.author)
+                let rawAuthor = book.author.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    ? (BookSourceSwitchService.extractTrailingAuthor(from: book.name) ?? "")
+                    : book.author
+                let cleanAuthor = cleanDisplayAuthor(rawAuthor)
                 guard !isInvalidRecommendationTitle(cleanName, author: cleanAuthor) else { continue }
 
                 let normName = normalizedToken(cleanName)
@@ -1210,11 +1214,7 @@ public struct RecommendationAggregator: Sendable {
     }
 
     private static func cleanDisplayTitle(_ raw: String) -> String {
-        var value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if value.hasPrefix("《") && value.hasSuffix("》") && value.count > 2 {
-            value = String(value.dropFirst().dropLast())
-        }
-        return value.trimmingCharacters(in: .whitespacesAndNewlines)
+        BookSourceSwitchService.cleanBookTitle(raw)
     }
 
     private static func cleanDisplayAuthor(_ raw: String) -> String {

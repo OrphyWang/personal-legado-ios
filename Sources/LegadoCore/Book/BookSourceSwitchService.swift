@@ -249,10 +249,12 @@ public actor BookSourceSwitchService {
         guard !eligible.isEmpty else { return AsyncStream { $0.finish() } }
         let eligibleIDs = Set(eligible.map(\.id))
         let searcher = self.searcher
+        let searchKeyword = Self.cleanBookTitle(book.name)
+        let query = searchKeyword.isEmpty ? book.name : searchKeyword
         return AsyncStream { continuation in
             let task = Task {
                 var found: [String: SearchBook] = [:]
-                for await outcome in searcher.searchStream(keyword: book.name, sources: eligible) {
+                for await outcome in searcher.searchStream(keyword: query, sources: eligible) {
                     guard !Task.isCancelled else { break }
                     for candidate in outcome.books where eligibleIDs.contains(candidate.origin) {
                         found[BookSourceCandidate(book: candidate, score: 0).id] = candidate
@@ -266,10 +268,10 @@ public actor BookSourceSwitchService {
     }
 
     private nonisolated static func ranked(_ books: [SearchBook], for book: Book) -> [BookSourceCandidate] {
-        let normalizedName = normalize(book.name)
+        let normalizedName = normalize(cleanBookTitle(book.name))
         let normalizedAuthor = normalizeAuthor(book.author)
         return books.compactMap { candidate in
-            guard normalize(candidate.name) == normalizedName else { return nil }
+            guard normalize(cleanBookTitle(candidate.name)) == normalizedName else { return nil }
             let author = normalizeAuthor(candidate.author)
             var score = 100
             if !normalizedAuthor.isEmpty && author == normalizedAuthor { score += 80 }
@@ -329,6 +331,36 @@ public actor BookSourceSwitchService {
         return result
     }
 
+    public func firstAvailableFromKnownCandidates(
+        for book: Book,
+        candidates: [SearchBook],
+        sources: [BookSource],
+        now: Int64? = nil
+    ) async -> AvailableBookSource? {
+        guard !candidates.isEmpty else { return nil }
+        let enabledByURL = Dictionary(
+            sources.filter(\.enabled).map { ($0.bookSourceUrl, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        var tried = Set<String>()
+        for candidate in candidates {
+            guard !Task.isCancelled else { return nil }
+            guard candidate.origin != book.origin,
+                  let source = enabledByURL[candidate.origin] else { continue }
+            let key = candidate.origin + "|" + candidate.bookURL
+            guard tried.insert(key).inserted else { continue }
+            if let report = await prepareSwitch(
+                current: book,
+                candidate: candidate,
+                source: source,
+                now: now
+            ) {
+                return .init(report: report, source: source)
+            }
+        }
+        return nil
+    }
+
     public func firstAvailableSource(
         for book: Book,
         sources: [BookSource],
@@ -348,6 +380,61 @@ public actor BookSourceSwitchService {
                     return .init(report: report, source: source)
                 }
             }
+        }
+        return nil
+    }
+
+    /// Strips noisy metadata frequently appended by scraper sites onto book titles
+    /// (e.g. "书名 作者：某某", "《书名》", "书名（完结+番外）", "书名全文阅读")
+    /// so cross-source matching and automatic fallback search work reliably.
+    public nonisolated static func cleanBookTitle(_ raw: String) -> String {
+        var value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty else { return "" }
+
+        if value.hasPrefix("《") && value.hasSuffix("》") && value.count > 2 {
+            value = String(value.dropFirst().dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
+        let patterns = [
+            #"(?i)[\s\-—–|·/]*[（(\[【]\s*作者[:：]?[^）)\]】]*[）)\]】]\s*$"#,
+            #"(?i)[\s\-—–|·/]+作者[:：]\s*.*$"#,
+            #"(?i)作者[:：]\s*\S+.*$"#,
+            #"(?i)[\s\-—–|·/]+著[:：]\s*.*$"#,
+            #"(?i)\s+by[\s:：]+\S+.*$"#,
+            #"(?i)[\s]*[（(\[【]\s*(?:完结|已完结|完本|全本|连载|连载中|番外|精校|精校版|无删减|校对版)[^）)\]】]{0,16}[）)\]】]\s*$"#,
+            #"(?i)[\s\-—–|·]*(?:最新章节|全文免费阅读|全文阅读|免费阅读|无弹窗|txt下载|TXT全集下载)\s*$"#
+        ]
+        var changed = true
+        while changed {
+            changed = false
+            for pattern in patterns {
+                let updated = value.replacingOccurrences(of: pattern, with: "", options: .regularExpression)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if updated != value, !updated.isEmpty {
+                    value = updated
+                    changed = true
+                }
+            }
+            if value.hasPrefix("《") && value.hasSuffix("》") && value.count > 2 {
+                value = String(value.dropFirst().dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
+                changed = true
+            }
+        }
+        return value.isEmpty ? raw.trimmingCharacters(in: .whitespacesAndNewlines) : value
+    }
+
+    public nonisolated static func extractTrailingAuthor(from rawTitle: String) -> String? {
+        let patterns = [
+            #"作者[:：]\s*([^\s）)\]】/|]+)"#,
+            #"(?i)\s+by[\s:：]+([^\s）)\]】/|]+)"#
+        ]
+        for pattern in patterns {
+            guard let regex = try? NSRegularExpression(pattern: pattern),
+                  let match = regex.firstMatch(in: rawTitle, range: NSRange(rawTitle.startIndex..., in: rawTitle)),
+                  match.numberOfRanges > 1,
+                  let range = Range(match.range(at: 1), in: rawTitle) else { continue }
+            let author = String(rawTitle[range]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !author.isEmpty { return author }
         }
         return nil
     }

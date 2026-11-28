@@ -13,8 +13,12 @@ struct BookDetailView: View {
     @State private var openedReader: ReaderViewModel?
     @State private var opening: Task<Void, Never>?
 
-    init(searchBook: SearchBook, source: BookSource) {
-        _model = StateObject(wrappedValue: BookDetailViewModel(searchBook: searchBook, source: source))
+    init(searchBook: SearchBook, source: BookSource, fallbackCandidates: [SearchBook] = []) {
+        _model = StateObject(wrappedValue: BookDetailViewModel(
+            searchBook: searchBook,
+            source: source,
+            fallbackCandidates: fallbackCandidates
+        ))
     }
 
     init(book: Book, source: BookSource) {
@@ -292,11 +296,65 @@ struct BookDetailView: View {
                 HStack { Spacer(); ProgressView("当前源不可用，正在自动寻找可用源…"); Spacer() }
                     .padding(.vertical, 28)
             } else if model.state == .failed {
-                ReadingUnavailableView(
-                    "没有找到可用目录",
-                    systemImage: "exclamationmark.arrow.triangle.2.circlepath",
-                    description: Text("已自动尝试其他可搜索书源，可稍后刷新重试或手动换源。")
-                )
+                VStack(spacing: 14) {
+                    ReadingUnavailableView(
+                        "没有找到可用目录",
+                        systemImage: "exclamationmark.arrow.triangle.2.circlepath",
+                        description: Text("当前源解析目录失败，自动换源也未命中。可尝试手动换源或按纯净书名全网搜索。")
+                    )
+                    let cleanQuery = BookSourceSwitchService.cleanBookTitle(model.book.name)
+                    HStack(spacing: 10) {
+                        Button {
+                            showsSourceSwitch = true
+                        } label: {
+                            Label("手动换源", systemImage: "arrow.triangle.2.circlepath")
+                                .font(.subheadline.weight(.semibold))
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 9)
+                                .background(ReadingTheme.accentFill, in: Capsule())
+                                .foregroundStyle(ReadingTheme.onAccent)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(sourceLibrary.sources.filter(\.enabled).count < 2)
+                        .accessibilityIdentifier("bookDetail.manualSwitch")
+
+                        NavigationLink {
+                            SearchView(initialKeyword: cleanQuery.isEmpty ? model.book.name : cleanQuery)
+                        } label: {
+                            Label("全网搜书名", systemImage: "magnifyingglass")
+                                .font(.subheadline.weight(.medium))
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 9)
+                                .background(ReadingTheme.groupedCanvas, in: Capsule())
+                                .foregroundStyle(ReadingTheme.ink)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("bookDetail.searchByTitle")
+                    }
+                    Button {
+                        Task {
+                            let requestedBook = model.book
+                            let oldURL = model.book.bookUrl
+                            let wasInLibrary = library.contains(model.book)
+                            await model.refresh(sources: sourceLibrary.sources, persistDirectory: false, commitSourceSwitch: { report in
+                                guard wasInLibrary else { return true }
+                                return await library.commitSourceSwitch(oldBookURL: oldURL, report: report)
+                            }, commitPreparedUpdate: { report in
+                                guard wasInLibrary else { return true }
+                                return await library.commitPreparedUpdate(requestedBook: requestedBook, report: report)
+                            })
+                            if wasInLibrary, oldURL == model.book.bookUrl, model.state == .ready {
+                                await saveLoadedDirectory()
+                            }
+                        }
+                    } label: {
+                        Label("刷新重试", systemImage: "arrow.clockwise")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .frame(maxWidth: .infinity)
                 .padding(.vertical, 12)
             } else {
                 ForEach(Array(model.chapters.filter { !$0.isVolume }.prefix(8).enumerated()), id: \.element.id) { offset, chapter in

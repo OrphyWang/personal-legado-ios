@@ -369,7 +369,7 @@ final class RecommendationViewModel: ObservableObject {
     func resolveOpeningTarget(
         for book: RecommendedBook,
         in sources: [BookSource]
-    ) -> (searchBook: SearchBook, source: BookSource)? {
+    ) -> (searchBook: SearchBook, source: BookSource, fallbacks: [SearchBook])? {
         let enabledByURL = Dictionary(
             sources.filter(\.enabled).map { ($0.bookSourceUrl, $0) },
             uniquingKeysWith: { first, _ in first }
@@ -377,12 +377,15 @@ final class RecommendationViewModel: ObservableObject {
         let orderedOrigins = [book.primaryOrigin] + book.candidateOrigins.filter {
             $0.sourceURL != book.primaryOrigin.sourceURL
         }
+        var resolved: [(searchBook: SearchBook, source: BookSource)] = []
         for origin in orderedOrigins {
             if let source = enabledByURL[origin.sourceURL] {
-                return (book.toSearchBook(using: origin), source)
+                resolved.append((book.toSearchBook(using: origin), source))
             }
         }
-        return nil
+        guard let first = resolved.first else { return nil }
+        let fallbacks = Array(resolved.dropFirst().map(\.searchBook))
+        return (first.searchBook, first.source, fallbacks)
     }
 
     private func refreshSourceCountCacheIfNeeded(for sources: [BookSource]) {

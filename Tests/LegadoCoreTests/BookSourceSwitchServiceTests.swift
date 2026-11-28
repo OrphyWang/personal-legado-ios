@@ -277,6 +277,67 @@ struct BookSourceSwitchServiceTests {
         #expect(report.book.durChapterPos == 88)
         #expect(report.verifiedContent?.content == "验证后的正文")
     }
+
+    @Test func cleansDirtyTitleWithEmbeddedAuthorForSearchAndCandidateMatching() async throws {
+        let recorder = RecordingKeywordSwitchSearch(candidate: SearchBook(
+            bookURL: "clean/1",
+            origin: "clean-source",
+            originName: "干净源",
+            type: 0,
+            name: "老婆，你理理我啊",
+            author: "羊羊不咩"
+        ))
+        let service = BookSourceSwitchService(searcher: recorder)
+        var cleanSource = BookSource(bookSourceUrl: "clean-source", bookSourceName: "干净源")
+        cleanSource.searchUrl = "/search"
+        let dirtyBook = Book(
+            bookUrl: "dirty/1",
+            name: "老婆，你理理我啊 作者：羊羊不咩",
+            author: "羊羊不咩",
+            origin: "dirty-source"
+        )
+
+        let candidates = await service.candidates(for: dirtyBook, sources: [cleanSource])
+        #expect(await recorder.lastKeyword == "老婆，你理理我啊")
+        #expect(candidates.count == 1)
+        #expect(candidates[0].book.origin == "clean-source")
+    }
+
+    @Test func firstAvailableFromKnownCandidatesUsesValidOriginDirectly() async throws {
+        let loader = CandidateAwareSwitchLoader()
+        let service = BookSourceSwitchService(
+            detailLoader: loader,
+            chapterLoader: loader,
+            contentLoader: SwitchContentLoader()
+        )
+        let brokenSource = BookSource(bookSourceUrl: "broken", bookSourceName: "坏源")
+        let validSource = BookSource(bookSourceUrl: "valid", bookSourceName: "好源")
+        let current = Book(bookUrl: "old/1", name: "测试书", origin: "old")
+        let fallbacks = [
+            SearchBook(bookURL: "broken/1", origin: "broken", originName: "坏源", type: 0, name: "测试书"),
+            SearchBook(bookURL: "valid/1", origin: "valid", originName: "好源", type: 0, name: "测试书")
+        ]
+
+        let resolved = try #require(await service.firstAvailableFromKnownCandidates(
+            for: current,
+            candidates: fallbacks,
+            sources: [brokenSource, validSource]
+        ))
+        #expect(resolved.source.id == "valid")
+        #expect(resolved.report.chapters.first?.title == "有效目录")
+    }
+}
+
+private actor RecordingKeywordSwitchSearch: BookSourceSearching {
+    let candidate: SearchBook
+    var lastKeyword: String?
+
+    init(candidate: SearchBook) { self.candidate = candidate }
+
+    func search(keyword: String, page: Int, sources: [BookSource]) async -> BookSearchReport {
+        lastKeyword = keyword
+        return .init(books: [candidate], outcomes: [.init(sourceID: candidate.origin, books: [candidate], diagnostics: [])])
+    }
 }
 
 private struct SwitchContentLoader: ChapterContentLoading {

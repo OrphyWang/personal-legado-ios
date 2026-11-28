@@ -10,7 +10,10 @@ final class SourceSwitchViewModel: ObservableObject {
     @Published private(set) var errorMessage: String?
 
     private let book: Book
-    var bookName: String { book.name }
+    var bookName: String {
+        let cleaned = BookSourceSwitchService.cleanBookTitle(book.name)
+        return cleaned.isEmpty ? book.name : cleaned
+    }
     private let service: BookSourceSwitchService
     private var selectionGeneration = 0
 

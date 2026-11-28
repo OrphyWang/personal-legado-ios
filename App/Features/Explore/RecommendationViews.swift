@@ -368,9 +368,13 @@ struct RecommendationCategoryDetailView: View {
                             HStack(alignment: .top, spacing: 6) {
                                 NavigationLink {
                                     if let target = recommendations.resolveOpeningTarget(for: item.book, in: sourceLibrary.sources) {
-                                        BookDetailView(searchBook: target.searchBook, source: target.source)
+                                        BookDetailView(
+                                            searchBook: target.searchBook,
+                                            source: target.source,
+                                            fallbackCandidates: target.fallbacks
+                                        )
                                     } else {
-                                        SearchView(initialKeyword: item.book.name)
+                                        SearchView(initialKeyword: BookSourceSwitchService.cleanBookTitle(item.book.name))
                                     }
                                 } label: {
                                     RecommendationBookRow(item: item)
@@ -930,7 +934,7 @@ private struct RecommendationBookRow: View {
         HStack(alignment: .top, spacing: 13) {
             BookCoverArtwork(title: book.name, author: book.author, remoteURL: book.coverURL, width: 54, height: 76)
             VStack(alignment: .leading, spacing: 5) {
-                Text(book.name)
+                Text(BookSourceSwitchService.cleanBookTitle(book.name))
                     .font(.body.weight(.medium))
                     .foregroundStyle(item.isSeen ? ReadingTheme.ink.opacity(0.62) : ReadingTheme.ink)
                     .lineLimit(2)

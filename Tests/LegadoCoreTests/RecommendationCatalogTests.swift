@@ -288,6 +288,40 @@ struct RecommendationCatalogTests {
         #expect(shuf1.items.map(\.id) == shuf1Repeat.items.map(\.id))
         #expect(shuf1.items.last?.book.name == "斗破苍穹")
     }
+
+    @Test func aggregatorCleansEmbeddedAuthorFromTitleAndMergesCleanSources() {
+        var s1 = BookSource(bookSourceUrl: "https://dirty.example", bookSourceName: "腐小说")
+        s1.customOrder = 1
+        var s2 = BookSource(bookSourceUrl: "https://clean.example", bookSourceName: "干净源")
+        s2.customOrder = 2
+
+        let kind = ExploreKind(title: "纯爱", url: "/danmei")
+        let e1 = RecommendationSourceEntry(source: s1, kind: kind, specificity: 3)
+        let e2 = RecommendationSourceEntry(source: s2, kind: kind, specificity: 3)
+
+        let dirty = SearchBook(
+            bookURL: "https://dirty.example/1",
+            origin: s1.bookSourceUrl,
+            originName: s1.bookSourceName,
+            type: 0,
+            name: "老婆，你理理我啊 作者：羊羊不咩",
+            author: ""
+        )
+        let clean = SearchBook(
+            bookURL: "https://clean.example/9",
+            origin: s2.bookSourceUrl,
+            originName: s2.bookSourceName,
+            type: 0,
+            name: "老婆，你理理我啊（完结+番外）",
+            author: "羊羊不咩"
+        )
+
+        let aggregated = RecommendationAggregator.aggregate(collected: [(e1, [dirty]), (e2, [clean])])
+        #expect(aggregated.count == 1)
+        #expect(aggregated[0].name == "老婆，你理理我啊")
+        #expect(aggregated[0].author == "羊羊不咩")
+        #expect(aggregated[0].recommendCount == 2)
+    }
 }
 
 private extension RecommendationTaxonomy {

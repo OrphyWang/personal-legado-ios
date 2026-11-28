@@ -19,6 +19,7 @@ final class BookDetailViewModel: ObservableObject {
 
     @Published private(set) var source: BookSource
     private var searchBook: SearchBook?
+    private let fallbackCandidates: [SearchBook]
     private let service: NetworkBookService
     private let updateCoordinator: BookUpdateCoordinator
     private let contentCoordinator: ChapterContentCoordinator
@@ -31,12 +32,14 @@ final class BookDetailViewModel: ObservableObject {
     init(
         searchBook: SearchBook,
         source: BookSource,
+        fallbackCandidates: [SearchBook] = [],
         service: NetworkBookService = .init(),
         chapterRepository: any BookChapterRepository = AppBookChapterRepository.live(),
         sourceSwitchService: BookSourceSwitchService? = nil
     ) {
         self.searchBook = searchBook
         self.source = source
+        self.fallbackCandidates = fallbackCandidates
         self.service = service
         let chapters = chapterRepository
         updateCoordinator = BookUpdateCoordinator(repository: chapters, loader: service)
@@ -46,10 +49,14 @@ final class BookDetailViewModel: ObservableObject {
             chapterLoader: service,
             contentLoader: service
         )
+        let cleanedName = BookSourceSwitchService.cleanBookTitle(searchBook.name)
+        let resolvedAuthor = searchBook.author.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? (BookSourceSwitchService.extractTrailingAuthor(from: searchBook.name) ?? "")
+            : searchBook.author
         var book = Book(
             bookUrl: searchBook.bookURL,
-            name: searchBook.name,
-            author: searchBook.author,
+            name: cleanedName.isEmpty ? searchBook.name : cleanedName,
+            author: resolvedAuthor,
             origin: source.bookSourceUrl
         )
         book.originName = source.bookSourceName
@@ -61,6 +68,7 @@ final class BookDetailViewModel: ObservableObject {
 
     init(book: Book, source: BookSource, service: NetworkBookService = .init()) {
         searchBook = nil
+        fallbackCandidates = []
         self.book = book
         self.source = source
         self.service = service
@@ -76,6 +84,7 @@ final class BookDetailViewModel: ObservableObject {
 
     init(demoBook: Book, source: BookSource, chapters: [BookChapter]) {
         searchBook = nil
+        fallbackCandidates = []
         book = demoBook
         self.source = source
         service = .init()
@@ -112,8 +121,11 @@ final class BookDetailViewModel: ObservableObject {
             let detail = await service.loadDetail(searchBook: searchBook, source: source)
             guard acceptsLoad(generation) else { return }
             let details = detail.book
-            book.name = details.name
-            book.author = details.author
+            let cleanedDetailName = BookSourceSwitchService.cleanBookTitle(details.name)
+            book.name = cleanedDetailName.isEmpty ? details.name : cleanedDetailName
+            book.author = details.author.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? (book.author.isEmpty ? (BookSourceSwitchService.extractTrailingAuthor(from: details.name) ?? "") : book.author)
+                : details.author
             book.originName = details.originName
             if !details.tocUrl.isEmpty { book.tocUrl = details.tocUrl }
             book.type = details.type
@@ -150,8 +162,20 @@ final class BookDetailViewModel: ObservableObject {
         }
 
         state = .findingSource
-        if let available = await sourceSwitchService.firstAvailableSource(for: book, sources: sources) {
+        var available: AvailableBookSource?
+        if !fallbackCandidates.isEmpty {
+            available = await sourceSwitchService.firstAvailableFromKnownCandidates(
+                for: book,
+                candidates: fallbackCandidates,
+                sources: sources
+            )
             guard acceptsLoad(generation) else { return }
+        }
+        if available == nil {
+            available = await sourceSwitchService.firstAvailableSource(for: book, sources: sources)
+            guard acceptsLoad(generation) else { return }
+        }
+        if let available {
             if let commitSourceSwitch, !(await commitSourceSwitch(available.report)) {
                 diagnostics.append(.init(severity: .error, code: "source_switch.persistence",
                     message: "自动换源保存失败，已保留当前书源和阅读位置。", rule: book.bookUrl))
@@ -160,7 +184,6 @@ final class BookDetailViewModel: ObservableObject {
             }
             applySourceSwitch(available.report, source: available.source)
         } else {
-            guard acceptsLoad(generation) else { return }
             state = .failed
         }
     }
