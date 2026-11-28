@@ -1,4 +1,6 @@
+import ImageIO
 import SwiftUI
+import UIKit
 
 struct ReadingUnavailableView<Label: View, Description: View, Actions: View>: View {
     private let label: Label
@@ -275,12 +277,115 @@ struct ReadingProgressLine: View {
     }
 }
 
+final class BookCoverImageCache: @unchecked Sendable {
+    static let shared = BookCoverImageCache()
+
+    private let memoryCache: NSCache<NSString, UIImage>
+    private let session: URLSession
+
+    private init() {
+        let cache = NSCache<NSString, UIImage>()
+        cache.countLimit = 300
+        cache.totalCostLimit = 30 * 1024 * 1024
+        self.memoryCache = cache
+
+        let config = URLSessionConfiguration.default
+        config.urlCache = URLCache(
+            memoryCapacity: 40 * 1024 * 1024,
+            diskCapacity: 150 * 1024 * 1024,
+            diskPath: "legado_cover_cache"
+        )
+        config.requestCachePolicy = .returnCacheDataElseLoad
+        config.timeoutIntervalForRequest = 10
+        config.httpMaximumConnectionsPerHost = 6
+        self.session = URLSession(configuration: config)
+    }
+
+    func cachedImage(for key: String) -> UIImage? {
+        memoryCache.object(forKey: key as NSString)
+    }
+
+    func store(_ image: UIImage, for key: String) {
+        let cost = Int(image.size.width * image.size.height * image.scale * image.scale * 4)
+        memoryCache.setObject(image, forKey: key as NSString, cost: max(cost, 1))
+    }
+
+    func loadThumbnail(urlString: String, maxPixelSize: Int) async -> UIImage? {
+        let cacheKey = "\(urlString)#\(maxPixelSize)"
+        if let existing = cachedImage(for: cacheKey) {
+            return existing
+        }
+
+        if urlString.hasPrefix("data:image/") {
+            let decoded: UIImage? = await Task.detached(priority: .utility) {
+                guard let comma = urlString.firstIndex(of: ","),
+                      let data = Data(base64Encoded: String(urlString[urlString.index(after: comma)...])) else {
+                    return nil
+                }
+                return Self.downsample(data: data, maxPixelSize: maxPixelSize)
+            }.value
+            if let decoded {
+                store(decoded, for: cacheKey)
+            }
+            return decoded
+        }
+
+        guard let url = URL(string: urlString) else { return nil }
+        do {
+            var request = URLRequest(url: url)
+            request.timeoutInterval = 10
+            let (data, response) = try await session.data(for: request)
+            try Task.checkCancellation()
+            if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                return nil
+            }
+            guard !data.isEmpty else { return nil }
+            let decoded: UIImage? = await Task.detached(priority: .utility) {
+                Self.downsample(data: data, maxPixelSize: maxPixelSize)
+            }.value
+            guard !Task.isCancelled, let decoded else { return nil }
+            store(decoded, for: cacheKey)
+            return decoded
+        } catch {
+            return nil
+        }
+    }
+
+    private static func downsample(data: Data, maxPixelSize: Int) -> UIImage? {
+        let sourceOptions: [CFString: Any] = [kCGImageSourceShouldCache: false]
+        guard let source = CGImageSourceCreateWithData(data as CFData, sourceOptions as CFDictionary) else {
+            return UIImage(data: data)
+        }
+        let thumbOptions: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: max(maxPixelSize, 96)
+        ]
+        if let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOptions as CFDictionary) {
+            return UIImage(cgImage: cgImage)
+        }
+        return UIImage(data: data)
+    }
+}
+
 struct BookCoverArtwork: View {
     let title: String
     var author: String = ""
     var remoteURL: String?
     var width: CGFloat = 68
     var height: CGFloat = 96
+
+    @State private var loadedImage: UIImage?
+
+    private var targetMaxPixels: Int {
+        Int(max(width, height) * 3)
+    }
+
+    private var cacheKey: String? {
+        guard let remoteURL, !remoteURL.isEmpty else { return nil }
+        return "\(remoteURL)#\(targetMaxPixels)"
+    }
 
     private var coverStyle: Int {
         switch title {
@@ -299,21 +404,23 @@ struct BookCoverArtwork: View {
         }
     }
 
+    private var coverAccentColor: Color {
+        switch coverStyle {
+        case 1: Color(red: 0.16, green: 0.26, blue: 0.34)
+        case 2: Color(red: 0.56, green: 0.33, blue: 0.24)
+        default: Color(red: 0.22, green: 0.23, blue: 0.25)
+        }
+    }
+
     var body: some View {
+        let displayImage = loadedImage ?? cacheKey.flatMap { BookCoverImageCache.shared.cachedImage(for: $0) }
         Group {
-            if let remoteURL, remoteURL.hasPrefix("data:image/"),
-               let comma = remoteURL.firstIndex(of: ","),
-               let data = Data(base64Encoded: String(remoteURL[remoteURL.index(after: comma)...])),
-               let image = UIImage(data: data) {
-                Image(uiImage: image).resizable().scaledToFill()
+            if let displayImage {
+                Image(uiImage: displayImage)
+                    .resizable()
+                    .scaledToFill()
             } else {
-                AsyncImage(url: remoteURL.flatMap(URL.init(string:))) { phase in
-                    if case .success(let image) = phase {
-                        image.resizable().scaledToFill()
-                    } else {
-                        placeholder
-                    }
-                }
+                placeholder
             }
         }
         .frame(width: width, height: height)
@@ -326,30 +433,75 @@ struct BookCoverArtwork: View {
                 .strokeBorder(.black.opacity(0.08), lineWidth: 0.5)
         }
         .accessibilityHidden(true)
+        .task(id: remoteURL) {
+            guard let remoteURL, !remoteURL.isEmpty else {
+                loadedImage = nil
+                return
+            }
+            let key = "\(remoteURL)#\(targetMaxPixels)"
+            if let cached = BookCoverImageCache.shared.cachedImage(for: key) {
+                loadedImage = cached
+                return
+            }
+            loadedImage = nil
+            let fetched = await BookCoverImageCache.shared.loadThumbnail(
+                urlString: remoteURL,
+                maxPixelSize: targetMaxPixels
+            )
+            if !Task.isCancelled {
+                loadedImage = fetched
+            }
+        }
     }
 
+    @ViewBuilder
     private var placeholder: some View {
-        ZStack(alignment: .topLeading) {
-            coverColor
-            Canvas { context, size in
-                drawArtwork(context: context, size: size)
-            }
-            VStack(alignment: .leading, spacing: width * 0.10) {
-                Text(coverStyle == 0 ? title.map(String.init).joined(separator: "\n") : title)
-                    .font(.system(size: max(9, width * (coverStyle == 0 ? 0.16 : 0.18)), weight: .medium, design: .serif))
-                    .lineLimit(coverStyle == 0 ? 7 : 4)
-                    .minimumScaleFactor(0.65)
-                    .frame(maxWidth: coverStyle == 0 ? width * 0.32 : .infinity, alignment: .leading)
-                if !author.isEmpty, width >= 50 {
-                    Text(author)
-                        .font(.system(size: max(7, width * 0.09)))
-                        .foregroundStyle(.white.opacity(0.7))
-                        .lineLimit(1)
+        if width < 70 {
+            ZStack(alignment: .topLeading) {
+                LinearGradient(
+                    colors: [coverColor, coverAccentColor],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(title)
+                        .font(.system(size: max(9, width * 0.17), weight: .medium, design: .serif))
+                        .lineLimit(3)
+                    if !author.isEmpty, width >= 50 {
+                        Spacer(minLength: 2)
+                        Text(author)
+                            .font(.system(size: max(7, width * 0.11)))
+                            .foregroundStyle(.white.opacity(0.72))
+                            .lineLimit(1)
+                    }
                 }
+                .foregroundStyle(.white.opacity(0.94))
+                .padding(.horizontal, 6)
+                .padding(.vertical, 7)
             }
-            .foregroundStyle(.white.opacity(0.94))
-            .padding(width * 0.15)
-            .padding(.top, coverStyle == 1 ? height * 0.33 : 0)
+        } else {
+            ZStack(alignment: .topLeading) {
+                coverColor
+                Canvas { context, size in
+                    drawArtwork(context: context, size: size)
+                }
+                VStack(alignment: .leading, spacing: width * 0.10) {
+                    Text(coverStyle == 0 ? title.map(String.init).joined(separator: "\n") : title)
+                        .font(.system(size: max(9, width * (coverStyle == 0 ? 0.16 : 0.18)), weight: .medium, design: .serif))
+                        .lineLimit(coverStyle == 0 ? 7 : 4)
+                        .minimumScaleFactor(0.65)
+                        .frame(maxWidth: coverStyle == 0 ? width * 0.32 : .infinity, alignment: .leading)
+                    if !author.isEmpty, width >= 50 {
+                        Text(author)
+                            .font(.system(size: max(7, width * 0.09)))
+                            .foregroundStyle(.white.opacity(0.7))
+                            .lineLimit(1)
+                    }
+                }
+                .foregroundStyle(.white.opacity(0.94))
+                .padding(width * 0.15)
+                .padding(.top, coverStyle == 1 ? height * 0.33 : 0)
+            }
         }
     }
 

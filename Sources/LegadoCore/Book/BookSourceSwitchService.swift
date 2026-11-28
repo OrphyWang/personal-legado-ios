@@ -384,6 +384,22 @@ public actor BookSourceSwitchService {
         return nil
     }
 
+    private nonisolated static let cleanTitleRegexes: [NSRegularExpression] = [
+        #"(?i)[\s\-—–|·/]*[（(\[【]\s*作者[:：]?[^）)\]】]*[）)\]】]\s*$"#,
+        #"(?i)[\s\-—–|·/]+作者[:：]\s*.*$"#,
+        #"(?i)作者[:：]\s*\S+.*$"#,
+        #"(?i)[\s\-—–|·/]+著[:：]\s*.*$"#,
+        #"(?i)\s+by[\s:：]+\S+.*$"#,
+        #"(?i)[\s]*[（(\[【]\s*(?:剧名|剧集|原名|出版名|实体名|影视名)[:：][^）)\]】]*[）)\]】]\s*$"#,
+        #"(?i)[\s]*[（(\[【]\s*(?:完结|已完结|完本|全本|连载|连载中|番外|精校|精校版|无删减|校对版)[^）)\]】]{0,16}[）)\]】]\s*$"#,
+        #"(?i)[\s\-—–|·]*(?:最新章节|全文免费阅读|全文阅读|免费阅读|无弹窗|txt下载|TXT全集下载)\s*$"#
+    ].compactMap { try? NSRegularExpression(pattern: $0) }
+
+    private nonisolated static let trailingAuthorRegexes: [NSRegularExpression] = [
+        #"作者[:：]\s*([^\s）)\]】/|]+)"#,
+        #"(?i)\s+by[\s:：]+([^\s）)\]】/|]+)"#
+    ].compactMap { try? NSRegularExpression(pattern: $0) }
+
     /// Strips noisy metadata frequently appended by scraper sites onto book titles
     /// (e.g. "书名 作者：某某", "《书名》", "书名（完结+番外）", "书名全文阅读")
     /// so cross-source matching and automatic fallback search work reliably.
@@ -391,25 +407,30 @@ public actor BookSourceSwitchService {
         var value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !value.isEmpty else { return "" }
 
+        let mightNeedCleaning = value.hasPrefix("《")
+            || value.contains("作者")
+            || value.contains("著")
+            || value.contains("（")
+            || value.contains("(")
+            || value.contains("[")
+            || value.contains("【")
+            || value.contains("阅读")
+            || value.contains("章节")
+            || value.contains("弹窗")
+            || value.contains("下载")
+            || value.localizedCaseInsensitiveContains(" by")
+        guard mightNeedCleaning else { return value }
+
         if value.hasPrefix("《") && value.hasSuffix("》") && value.count > 2 {
             value = String(value.dropFirst().dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
         }
 
-        let patterns = [
-            #"(?i)[\s\-—–|·/]*[（(\[【]\s*作者[:：]?[^）)\]】]*[）)\]】]\s*$"#,
-            #"(?i)[\s\-—–|·/]+作者[:：]\s*.*$"#,
-            #"(?i)作者[:：]\s*\S+.*$"#,
-            #"(?i)[\s\-—–|·/]+著[:：]\s*.*$"#,
-            #"(?i)\s+by[\s:：]+\S+.*$"#,
-            #"(?i)[\s]*[（(\[【]\s*(?:剧名|剧集|原名|出版名|实体名|影视名)[:：][^）)\]】]*[）)\]】]\s*$"#,
-            #"(?i)[\s]*[（(\[【]\s*(?:完结|已完结|完本|全本|连载|连载中|番外|精校|精校版|无删减|校对版)[^）)\]】]{0,16}[）)\]】]\s*$"#,
-            #"(?i)[\s\-—–|·]*(?:最新章节|全文免费阅读|全文阅读|免费阅读|无弹窗|txt下载|TXT全集下载)\s*$"#
-        ]
         var changed = true
         while changed {
             changed = false
-            for pattern in patterns {
-                let updated = value.replacingOccurrences(of: pattern, with: "", options: .regularExpression)
+            for regex in cleanTitleRegexes {
+                let range = NSRange(value.startIndex..., in: value)
+                let updated = regex.stringByReplacingMatches(in: value, range: range, withTemplate: "")
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                 if updated != value, !updated.isEmpty {
                     value = updated
@@ -425,13 +446,9 @@ public actor BookSourceSwitchService {
     }
 
     public nonisolated static func extractTrailingAuthor(from rawTitle: String) -> String? {
-        let patterns = [
-            #"作者[:：]\s*([^\s）)\]】/|]+)"#,
-            #"(?i)\s+by[\s:：]+([^\s）)\]】/|]+)"#
-        ]
-        for pattern in patterns {
-            guard let regex = try? NSRegularExpression(pattern: pattern),
-                  let match = regex.firstMatch(in: rawTitle, range: NSRange(rawTitle.startIndex..., in: rawTitle)),
+        guard rawTitle.contains("作者") || rawTitle.localizedCaseInsensitiveContains(" by") else { return nil }
+        for regex in trailingAuthorRegexes {
+            guard let match = regex.firstMatch(in: rawTitle, range: NSRange(rawTitle.startIndex..., in: rawTitle)),
                   match.numberOfRanges > 1,
                   let range = Range(match.range(at: 1), in: rawTitle) else { continue }
             let author = String(rawTitle[range]).trimmingCharacters(in: .whitespacesAndNewlines)

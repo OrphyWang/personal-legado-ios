@@ -201,10 +201,14 @@ struct RecommendationHomeSection: View {
         }
     }
 
-    static func shortDateString(_ date: Date) -> String {
+    private static let shortDateFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.dateFormat = "MM-dd HH:mm"
-        return formatter.string(from: date)
+        return formatter
+    }()
+
+    static func shortDateString(_ date: Date) -> String {
+        shortDateFormatter.string(from: date)
     }
 }
 
@@ -276,6 +280,24 @@ private struct RecommendationCategoryCard: View {
 }
 
 struct RecommendationCategoryDetailView: View {
+    private struct FeedInputSignature: Equatable {
+        let snapshotUpdatedAt: Date?
+        let snapshotCount: Int
+        let snapshotPage: Int
+        let dismissedCount: Int
+        let seenCount: Int
+        let hideShelfBooks: Bool
+        let shelfCount: Int
+        let statusFilter: RecommendationStatusFilter
+        let wordCountFilter: RecommendationWordCountFilter
+        let onlyMultiSource: Bool
+        let onlyNewBatch: Bool
+        let onlyJinjiang: Bool
+        let query: String
+        let sortMode: RecommendationSortMode
+        let shuffleSeed: UInt64
+    }
+
     let category: RecommendationCategory
     @EnvironmentObject private var sourceLibrary: SourceLibraryModel
     @EnvironmentObject private var bookLibrary: BookLibraryModel
@@ -289,6 +311,11 @@ struct RecommendationCategoryDetailView: View {
     @State private var shuffleSeed: UInt64 = 1
     @State private var filterText = ""
     @State private var showsDismissedManager = false
+    @State private var selectedBook: RecommendedBook?
+    @State private var cachedShelfSignature = ""
+    @State private var cachedAffinity: RecommendationAffinityProfile = .empty
+    @State private var cachedFeed: RecommendationFeedResult = .empty
+    @State private var lastEvaluatedSignature: FeedInputSignature?
 
     private var snapshot: RecommendationCategorySnapshot? {
         recommendations.snapshot(for: category)
@@ -306,16 +333,43 @@ struct RecommendationCategoryDetailView: View {
         recommendations.paginatedSourceCount(for: category, in: sourceLibrary.sources)
     }
 
-    private var affinityProfile: RecommendationAffinityProfile {
-        RecommendationAffinityProfile.build(from: bookLibrary.books)
+    private var feedSignature: FeedInputSignature {
+        FeedInputSignature(
+            snapshotUpdatedAt: snapshot?.updatedAt,
+            snapshotCount: snapshot?.books.count ?? 0,
+            snapshotPage: snapshot?.currentPage ?? 1,
+            dismissedCount: recommendations.userState.dismissedBooks.count,
+            seenCount: recommendations.userState.seenBookIDs.count,
+            hideShelfBooks: recommendations.userState.hideShelfBooks,
+            shelfCount: bookLibrary.books.count,
+            statusFilter: statusFilter,
+            wordCountFilter: wordCountFilter,
+            onlyMultiSource: onlyMultiSource,
+            onlyNewBatch: onlyNewBatch,
+            onlyJinjiang: onlyJinjiang,
+            query: filterText,
+            sortMode: sortMode,
+            shuffleSeed: shuffleSeed
+        )
     }
 
-    private var feedResult: RecommendationFeedResult {
-        RecommendationFeedEngine.evaluate(
-            books: snapshot?.books ?? [],
-            newlyDiscoveredIDs: snapshot?.latestBatchBookIDs ?? [],
+    private func recomputeFeedIfNeeded(force: Bool = false) {
+        let sig = feedSignature
+        if !force, lastEvaluatedSignature == sig { return }
+        lastEvaluatedSignature = sig
+
+        let shelfSig = "\(bookLibrary.books.count)-\(bookLibrary.books.first?.bookUrl ?? "")-\(bookLibrary.books.last?.bookUrl ?? "")"
+        if shelfSig != cachedShelfSignature {
+            cachedShelfSignature = shelfSig
+            cachedAffinity = RecommendationAffinityProfile.build(from: bookLibrary.books)
+        }
+
+        let snap = snapshot
+        cachedFeed = RecommendationFeedEngine.evaluate(
+            books: snap?.books ?? [],
+            newlyDiscoveredIDs: snap?.latestBatchBookIDs ?? [],
             userState: recommendations.userState,
-            affinity: affinityProfile,
+            affinity: cachedAffinity,
             statusFilter: statusFilter,
             wordCountFilter: wordCountFilter,
             onlyMultiSource: onlyMultiSource,
@@ -328,34 +382,36 @@ struct RecommendationCategoryDetailView: View {
     }
 
     var body: some View {
-        let result = feedResult
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 0) {
+        let result = cachedFeed
+        let firstItemID = result.items.first?.id
+        List {
+            Section {
                 summaryBar(result: result)
-                    .padding(.bottom, 12)
+                    .padding(.top, 10)
+                    .padding(.bottom, 10)
 
                 if isUpdatingThis {
                     detailProgressCard
-                        .padding(.bottom, 12)
+                        .padding(.bottom, 10)
                 }
 
                 if let dismissed = recommendations.lastDismissedRecord {
                     undoDismissBanner(record: dismissed)
-                        .padding(.bottom, 10)
+                        .padding(.bottom, 8)
                 }
 
                 if let notice = recommendations.noticeMessage {
                     inlineBanner(text: notice, isError: false) {
                         recommendations.noticeMessage = nil
                     }
-                    .padding(.bottom, 10)
+                    .padding(.bottom, 8)
                 }
 
                 if let error = recommendations.errorMessage {
                     inlineBanner(text: error, isError: true) {
                         recommendations.errorMessage = nil
                     }
-                    .padding(.bottom, 10)
+                    .padding(.bottom, 8)
                 }
 
                 if let snap = snapshot, !snap.books.isEmpty {
@@ -363,76 +419,116 @@ struct RecommendationCategoryDetailView: View {
                         .padding(.bottom, 8)
                     if snap.books.count > 8 {
                         localSearchBar
-                            .padding(.bottom, 8)
+                            .padding(.bottom, 6)
                     }
+                }
+            }
+            .listRowSeparator(.hidden)
+            .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
+            .listRowBackground(ReadingTheme.canvas)
 
-                    if result.items.isEmpty {
-                        emptyFilteredPrompt(result: result)
-                    } else {
-                        ForEach(Array(result.items.enumerated()), id: \.element.id) { index, item in
-                            HStack(alignment: .top, spacing: 6) {
-                                NavigationLink {
-                                    recommendationDestination(for: item.book)
-                                } label: {
-                                    RecommendationBookRow(
-                                        item: item,
-                                        isCachedFastOpen: recommendations.hasCachedResolution(for: item.book)
-                                    )
-                                }
-                                .buttonStyle(.plain)
-                                .frame(maxWidth: .infinity, alignment: .leading)
+            if let snap = snapshot, !snap.books.isEmpty {
+                if result.items.isEmpty {
+                    emptyFilteredPrompt(result: result)
+                        .listRowSeparator(.hidden)
+                        .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
+                        .listRowBackground(ReadingTheme.canvas)
+                } else {
+                    ForEach(result.items) { item in
+                        let isFirst = item.id == firstItemID
+                        HStack(alignment: .top, spacing: 6) {
+                            Button {
+                                selectedBook = item.book
+                            } label: {
+                                RecommendationBookRow(
+                                    item: item,
+                                    isCachedFastOpen: recommendations.hasCachedResolution(for: item.book)
+                                )
+                                .equatable()
+                            }
+                            .buttonStyle(.plain)
+                            .frame(maxWidth: .infinity, alignment: .leading)
 
-                                VStack(spacing: 12) {
-                                    Image(systemName: "chevron.right")
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(.tertiary)
-                                    Button {
-                                        withAnimation(.easeInOut(duration: 0.2)) {
-                                            recommendations.dismissBook(item.book)
-                                        }
-                                    } label: {
-                                        Image(systemName: "eye.slash")
-                                            .font(.system(size: 13))
-                                            .foregroundStyle(.secondary.opacity(0.75))
-                                            .frame(width: 28, height: 28)
-                                            .contentShape(Rectangle())
-                                    }
-                                    .buttonStyle(.plain)
-                                    .accessibilityLabel("不感兴趣：\(item.book.name)")
-                                    .accessibilityIdentifier("recommend.dismiss.\(index)")
-                                }
-                                .padding(.top, 16)
-                            }
-                            .overlay(alignment: .bottom) {
-                                Rectangle().fill(ReadingTheme.separator).frame(height: 0.5)
-                                    .padding(.leading, 67)
-                            }
-                            .contextMenu {
-                                Button(role: .destructive) {
+                            VStack(spacing: 12) {
+                                Image(systemName: "chevron.right")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.tertiary)
+                                Button {
                                     withAnimation(.easeInOut(duration: 0.2)) {
                                         recommendations.dismissBook(item.book)
                                     }
                                 } label: {
-                                    Label("不感兴趣（永久隐藏）", systemImage: "eye.slash")
+                                    Image(systemName: "eye.slash")
+                                        .font(.system(size: 13))
+                                        .foregroundStyle(.secondary.opacity(0.75))
+                                        .frame(width: 28, height: 28)
+                                        .contentShape(Rectangle())
                                 }
-                                Button {
-                                    recommendations.markBooksAsSeen([item.book])
-                                } label: {
-                                    Label("标记已浏览（沉底降权）", systemImage: "checkmark.circle")
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("不感兴趣：\(item.displayTitle)")
+                                .accessibilityIdentifier(isFirst ? "recommend.dismiss.0" : "recommend.dismiss.\(item.id)")
+                            }
+                            .padding(.top, 16)
+                        }
+                        .overlay(alignment: .bottom) {
+                            Rectangle().fill(ReadingTheme.separator).frame(height: 0.5)
+                                .padding(.leading, 67)
+                        }
+                        .listRowSeparator(.hidden)
+                        .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
+                        .listRowBackground(ReadingTheme.canvas)
+                        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                            Button(role: .destructive) {
+                                withAnimation(.easeInOut(duration: 0.2)) {
+                                    recommendations.dismissBook(item.book)
                                 }
+                            } label: {
+                                Label("不感兴趣", systemImage: "eye.slash")
+                            }
+                        }
+                        .contextMenu {
+                            Button(role: .destructive) {
+                                withAnimation(.easeInOut(duration: 0.2)) {
+                                    recommendations.dismissBook(item.book)
+                                }
+                            } label: {
+                                Label("不感兴趣（永久隐藏）", systemImage: "eye.slash")
+                            }
+                            Button {
+                                recommendations.markBooksAsSeen([item.book])
+                            } label: {
+                                Label("标记已浏览（沉底降权）", systemImage: "checkmark.circle")
                             }
                         }
                     }
-                } else if !isUpdatingThis {
-                    emptyPrompt
                 }
+            } else if !isUpdatingThis {
+                emptyPrompt
+                    .listRowSeparator(.hidden)
+                    .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
+                    .listRowBackground(ReadingTheme.canvas)
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
         }
+        .listStyle(.plain)
+        .readingScrollContentBackgroundHidden()
         .background(ReadingTheme.canvas)
         .navigationTitle(category.title)
         .navigationBarTitleDisplayMode(.inline)
+        .readingNavigationDestination(isPresented: Binding(
+            get: { selectedBook != nil },
+            set: { if !$0 { selectedBook = nil } }
+        )) {
+            if let selectedBook {
+                recommendationDestination(for: selectedBook)
+            }
+        }
+        .onAppear {
+            recommendations.loadCachedSnapshot(for: category)
+            recomputeFeedIfNeeded()
+        }
+        .task(id: feedSignature) {
+            recomputeFeedIfNeeded()
+        }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 if isUpdatingThis {
@@ -991,7 +1087,7 @@ struct RecommendationCategoryDetailView: View {
     }
 }
 
-private struct RecommendationBookRow: View {
+private struct RecommendationBookRow: View, Equatable {
     let item: RecommendationFeedResult.Item
     var isCachedFastOpen = false
 
@@ -999,9 +1095,9 @@ private struct RecommendationBookRow: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 13) {
-            BookCoverArtwork(title: book.name, author: book.author, remoteURL: book.coverURL, width: 54, height: 76)
+            BookCoverArtwork(title: item.displayTitle, author: book.author, remoteURL: book.coverURL, width: 54, height: 76)
             VStack(alignment: .leading, spacing: 5) {
-                Text(BookSourceSwitchService.cleanBookTitle(book.name))
+                Text(item.displayTitle)
                     .font(.body.weight(.medium))
                     .foregroundStyle(item.isSeen ? ReadingTheme.ink.opacity(0.62) : ReadingTheme.ink)
                     .lineLimit(2)

@@ -1481,6 +1481,12 @@ public struct RecommendationAggregator: Sendable {
         return nil
     }
 
+    private static let wanNumberRegex = try! NSRegularExpression(pattern: #"(\d+(?:\.\d+)?)\s*万"#)
+    private static let pureDigitsRegex = try! NSRegularExpression(pattern: #"^(\d+)(?:字)?$"#)
+    private static let bareWanRegex = try! NSRegularExpression(pattern: #"(\d+(?:\.\d+)?)\s*万\s*字?"#)
+    private static let strictWanRegex = try! NSRegularExpression(pattern: #"(?:字数[:：]?\s*(\d+(?:\.\d+)?)\s*万|(\d+(?:\.\d+)?)\s*万\s*字)"#)
+    private static let explicitDigitsRegex = try! NSRegularExpression(pattern: #"字数[:：]?\s*(\d{4,9})"#)
+
     private static func parseWordCountString(_ raw: String) -> (display: String, estimate: Double)? {
         let cleaned = raw
             .replacingOccurrences(of: "字数：", with: "")
@@ -1490,13 +1496,13 @@ public struct RecommendationAggregator: Sendable {
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleaned.isEmpty else { return nil }
 
-        if let wan = firstMatch(#"(\d+(?:\.\d+)?)\s*万"#, in: cleaned), let value = Double(wan), value > 0 {
+        if let wan = firstMatch(wanNumberRegex, in: cleaned), let value = Double(wan), value > 0 {
             let formatted = value.truncatingRemainder(dividingBy: 1) == 0
                 ? "\(Int(value))万字"
                 : String(format: "%.1f万字", value)
             return (formatted, value * 10_000)
         }
-        if let pure = firstMatch(#"^(\d+)(?:字)?$"#, in: cleaned), let count = Double(pure), count >= 1_000 {
+        if let pure = firstMatch(pureDigitsRegex, in: cleaned), let count = Double(pure), count >= 1_000 {
             if count >= 10_000 {
                 return (formatWanCount(count), count)
             }
@@ -1506,16 +1512,14 @@ public struct RecommendationAggregator: Sendable {
     }
 
     private static func findEmbeddedWordCount(in text: String, allowBareWan: Bool) -> (display: String, estimate: Double)? {
-        let wanPattern = allowBareWan
-            ? #"(\d+(?:\.\d+)?)\s*万\s*字?"#
-            : #"(?:字数[:：]?\s*(\d+(?:\.\d+)?)\s*万|(\d+(?:\.\d+)?)\s*万\s*字)"#
-        if let wan = firstNonEmptyCapture(wanPattern, in: text), let value = Double(wan), value > 0, value < 100_000 {
+        let wanRegex = allowBareWan ? bareWanRegex : strictWanRegex
+        if let wan = firstNonEmptyCapture(wanRegex, in: text), let value = Double(wan), value > 0, value < 100_000 {
             let formatted = value.truncatingRemainder(dividingBy: 1) == 0
                 ? "\(Int(value))万字"
                 : String(format: "%.1f万字", value)
             return (formatted, value * 10_000)
         }
-        if let explicit = firstMatch(#"字数[:：]?\s*(\d{4,9})"#, in: text), let count = Double(explicit), count >= 1_000 {
+        if let explicit = firstMatch(explicitDigitsRegex, in: text), let count = Double(explicit), count >= 1_000 {
             if count >= 10_000 {
                 return (formatWanCount(count), count)
             }
@@ -1533,9 +1537,8 @@ public struct RecommendationAggregator: Sendable {
         return String(format: "%.1f万字", wan)
     }
 
-    private static func firstNonEmptyCapture(_ pattern: String, in text: String) -> String? {
-        guard let regex = try? NSRegularExpression(pattern: pattern),
-              let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) else { return nil }
+    private static func firstNonEmptyCapture(_ regex: NSRegularExpression, in text: String) -> String? {
+        guard let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) else { return nil }
         for index in 1..<match.numberOfRanges {
             let nsRange = match.range(at: index)
             if nsRange.location != NSNotFound, let range = Range(nsRange, in: text) {
@@ -1546,9 +1549,8 @@ public struct RecommendationAggregator: Sendable {
         return nil
     }
 
-    private static func firstMatch(_ pattern: String, in text: String) -> String? {
-        guard let regex = try? NSRegularExpression(pattern: pattern),
-              let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+    private static func firstMatch(_ regex: NSRegularExpression, in text: String) -> String? {
+        guard let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
               match.numberOfRanges > 1,
               let range = Range(match.range(at: 1), in: text) else { return nil }
         return String(text[range])
@@ -2070,6 +2072,7 @@ public struct RecommendationAffinityProfile: Equatable, Sendable {
 public struct RecommendationFeedResult: Equatable, Sendable {
     public struct Item: Identifiable, Equatable, Sendable {
         public let book: RecommendedBook
+        public let displayTitle: String
         public let affinity: RecommendationAffinityMatch
         public let isSeen: Bool
         public let isNewBatch: Bool
@@ -2085,6 +2088,17 @@ public struct RecommendationFeedResult: Equatable, Sendable {
     public let jinjiangCount: Int
     public let hiddenShelfCount: Int
     public let hiddenDismissedCount: Int
+
+    public static let empty = RecommendationFeedResult(
+        items: [],
+        visiblePoolCount: 0,
+        serializingCount: 0,
+        completedCount: 0,
+        newBatchCount: 0,
+        jinjiangCount: 0,
+        hiddenShelfCount: 0,
+        hiddenDismissedCount: 0
+    )
 }
 
 public enum RecommendationFeedEngine {
@@ -2120,6 +2134,7 @@ public enum RecommendationFeedEngine {
             }
             visiblePool.append(.init(
                 book: book,
+                displayTitle: BookSourceSwitchService.cleanBookTitle(book.name),
                 affinity: match,
                 isSeen: userState.seenBookIDs.contains(book.id),
                 isNewBatch: newlyDiscoveredIDs.contains(book.id)
