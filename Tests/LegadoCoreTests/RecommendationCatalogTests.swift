@@ -153,7 +153,7 @@ struct RecommendationCatalogTests {
         #expect(reloadedSnap == snap)
 
         let state = RecommendationUserState(
-            dismissedBooks: [DismissedBookRecord(book: book)],
+            dismissedBooks: [DismissedBookRecord(book: book, dismissedAt: Date(timeIntervalSince1970: 1_700_000_000))],
             seenBookIDs: [book.id],
             hideShelfBooks: false
         )
