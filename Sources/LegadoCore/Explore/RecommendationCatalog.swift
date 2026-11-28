@@ -1074,8 +1074,7 @@ public struct RecommendationAggregator: Sendable {
         }
         if let pure = firstMatch(#"^(\d+)(?:字)?$"#, in: cleaned), let count = Double(pure), count >= 1_000 {
             if count >= 10_000 {
-                let wan = count / 10_000.0
-                return (String(format: "%.1f万字", wan), count)
+                return (formatWanCount(count), count)
             }
             return ("\(Int(count))字", count)
         }
@@ -1094,11 +1093,20 @@ public struct RecommendationAggregator: Sendable {
         }
         if let explicit = firstMatch(#"字数[:：]?\s*(\d{4,9})"#, in: text), let count = Double(explicit), count >= 1_000 {
             if count >= 10_000 {
-                return (String(format: "%.1f万字", count / 10_000.0), count)
+                return (formatWanCount(count), count)
             }
             return ("\(Int(count))字", count)
         }
         return nil
+    }
+
+    private static func formatWanCount(_ count: Double) -> String {
+        let tenths = (count / 1_000.0).rounded(.toNearestOrAwayFromZero)
+        let wan = tenths / 10.0
+        if wan.truncatingRemainder(dividingBy: 1) == 0 {
+            return "\(Int(wan))万字"
+        }
+        return String(format: "%.1f万字", wan)
     }
 
     private static func firstNonEmptyCapture(_ pattern: String, in text: String) -> String? {
