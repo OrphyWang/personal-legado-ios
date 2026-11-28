@@ -151,6 +151,142 @@ struct RecommendationCatalogTests {
         #expect(reloadedIndex == savedIndex)
         let reloadedSnap = store.loadSnapshot(categoryID: RecommendationCategory.danmei.id)
         #expect(reloadedSnap == snap)
+
+        let state = RecommendationUserState(
+            dismissedBooks: [DismissedBookRecord(book: book)],
+            seenBookIDs: [book.id],
+            hideShelfBooks: false
+        )
+        try store.saveUserState(state)
+        #expect(store.loadUserState() == state)
+    }
+
+    @Test func mergeSnapshotsTracksNewlyDiscoveredPageBooksAndDeduplicatesOrigins() throws {
+        let origin1 = RecommendationOrigin(sourceURL: "https://a.example", sourceName: "源A", bookURL: "https://a.example/1", kindTitle: "仙侠")
+        let origin2 = RecommendationOrigin(sourceURL: "https://b.example", sourceName: "源B", bookURL: "https://b.example/1", kindTitle: "仙侠")
+        let keyA = RecommendationAggregator.canonicalBookKey(name: "凡人修仙传", author: "忘语")
+        let keyB = RecommendationAggregator.canonicalBookKey(name: "剑来", author: "烽火戏诸侯")
+
+        let page1 = RecommendationCategorySnapshot(
+            categoryID: RecommendationCategory.xianxia.id,
+            updatedAt: Date(timeIntervalSince1970: 1_700_000_000),
+            books: [
+                RecommendedBook(id: keyA, name: "凡人修仙传", author: "忘语", primaryOrigin: origin1, candidateOrigins: [origin1])
+            ],
+            attemptedSourceCount: 10,
+            succeededSourceCount: 8,
+            currentPage: 1
+        )
+        let page2 = RecommendationCategorySnapshot(
+            categoryID: RecommendationCategory.xianxia.id,
+            updatedAt: Date(timeIntervalSince1970: 1_700_000_100),
+            books: [
+                RecommendedBook(id: keyA, name: "凡人修仙传", author: "忘语", wordCount: "770万字", serialStatus: .completed, primaryOrigin: origin2, candidateOrigins: [origin2]),
+                RecommendedBook(id: keyB, name: "剑来", author: "烽火戏诸侯", wordCount: "1200万字", serialStatus: .serializing, primaryOrigin: origin2, candidateOrigins: [origin2])
+            ],
+            attemptedSourceCount: 9,
+            succeededSourceCount: 7,
+            currentPage: 2
+        )
+
+        let (merged, newIDs) = RecommendationAggregator.mergeSnapshots(existing: page1, incoming: page2)
+        #expect(merged.currentPage == 2)
+        #expect(merged.books.count == 2)
+        #expect(newIDs == [keyB])
+        #expect(merged.latestBatchBookIDs == [keyB])
+        let fanren = try #require(merged.books.first { $0.id == keyA })
+        #expect(fanren.recommendCount == 2)
+        #expect(fanren.wordCount == "770万字")
+        #expect(fanren.serialStatus == .completed)
+    }
+
+    @Test func feedEngineAppliesDismissalShelfHidingSortingAndAffinityScoring() throws {
+        func makeOrigins(_ count: Int, prefix: String) -> [RecommendationOrigin] {
+            (1...count).map { idx in
+                RecommendationOrigin(sourceURL: "https://\(prefix)\(idx).example", sourceName: "源\(idx)", bookURL: "https://\(prefix)\(idx).example/b", kindTitle: "仙侠")
+            }
+        }
+
+        let shelfBook = Book(bookUrl: "https://shelf.example/1", name: "凡人修仙传", author: "忘语", origin: "https://a.example")
+        var taggedShelf = Book(bookUrl: "https://shelf.example/2", name: "诡秘之主", author: "爱潜水的乌贼", origin: "https://a.example")
+        taggedShelf.kind = "克苏鲁,蒸汽朋克,完结"
+        let profile = RecommendationAffinityProfile.build(from: [shelfBook, taggedShelf])
+
+        let onShelfRec = RecommendedBook(
+            id: RecommendationAggregator.canonicalBookKey(name: "《凡人修仙传》", author: "忘语"),
+            name: "凡人修仙传", author: "忘语", wordCount: "770万字", serialStatus: .completed,
+            primaryOrigin: makeOrigins(1, prefix: "s")[0], candidateOrigins: makeOrigins(20, prefix: "s")
+        )
+        let dismissedRec = RecommendedBook(
+            id: RecommendationAggregator.canonicalBookKey(name: "套路爽文", author: "路人"),
+            name: "套路爽文", author: "路人", wordCount: "80万字", serialStatus: .serializing,
+            primaryOrigin: makeOrigins(1, prefix: "d")[0], candidateOrigins: makeOrigins(18, prefix: "d")
+        )
+        let sameAuthorRec = RecommendedBook(
+            id: RecommendationAggregator.canonicalBookKey(name: "魔天记", author: "忘语"),
+            name: "魔天记", author: "忘语", intro: "一名在无数凶徒中长大的亡命少年，踏上修仙路途。",
+            kind: "仙侠,完结", wordCount: "360万字", serialStatus: .completed,
+            primaryOrigin: makeOrigins(1, prefix: "m")[0], candidateOrigins: makeOrigins(4, prefix: "m")
+        )
+        let megaClassic = RecommendedBook(
+            id: RecommendationAggregator.canonicalBookKey(name: "斗破苍穹", author: "天蚕土豆"),
+            name: "斗破苍穹", author: "天蚕土豆", kind: "玄幻,完结", wordCount: "530万字", serialStatus: .completed,
+            primaryOrigin: makeOrigins(1, prefix: "c")[0], candidateOrigins: makeOrigins(25, prefix: "c")
+        )
+        let gemBook = RecommendedBook(
+            id: RecommendationAggregator.canonicalBookKey(name: "蒸汽神探", author: "新锐作家"),
+            name: "蒸汽神探", author: "新锐作家", intro: "这是一个充满迷雾与齿轮的世界，主角以精密推理揭开古老秘密。",
+            kind: "蒸汽朋克,悬疑,连载", wordCount: "120万字", serialStatus: .serializing,
+            primaryOrigin: makeOrigins(1, prefix: "g")[0], candidateOrigins: makeOrigins(5, prefix: "g")
+        )
+
+        let all = [onShelfRec, dismissedRec, sameAuthorRec, megaClassic, gemBook]
+        let userState = RecommendationUserState(
+            dismissedBooks: [DismissedBookRecord(book: dismissedRec)],
+            seenBookIDs: [megaClassic.id],
+            hideShelfBooks: true
+        )
+
+        // Affinity mode: hides shelf & dismissed, boosts 同作者 first, then 合你口味, sinks seen megaClassic
+        let affinityResult = RecommendationFeedEngine.evaluate(
+            books: all,
+            newlyDiscoveredIDs: [gemBook.id],
+            userState: userState,
+            affinity: profile,
+            sortMode: .affinity
+        )
+        #expect(affinityResult.hiddenShelfCount == 1)
+        #expect(affinityResult.hiddenDismissedCount == 1)
+        #expect(affinityResult.items.map(\.book.name) == ["魔天记", "蒸汽神探", "斗破苍穹"])
+        #expect(affinityResult.items[0].affinity.badgeTitle == "同作者")
+        #expect(affinityResult.items[1].affinity.badgeTitle == "合你口味")
+        #expect(affinityResult.items[1].isNewBatch == true)
+        #expect(affinityResult.items[2].isSeen == true)
+
+        // Hidden gems mode: prefers mid-tier 2..6 source books over 25-source classic
+        let gemsResult = RecommendationFeedEngine.evaluate(
+            books: all,
+            userState: RecommendationUserState(dismissedBooks: [DismissedBookRecord(book: dismissedRec)], hideShelfBooks: true),
+            affinity: profile,
+            sortMode: .hiddenGems
+        )
+        #expect(gemsResult.items.last?.book.name == "斗破苍穹")
+
+        // Word count filter + desc sort
+        let longResult = RecommendationFeedEngine.evaluate(
+            books: all,
+            userState: RecommendationUserState(dismissedBooks: [DismissedBookRecord(book: dismissedRec)], hideShelfBooks: true),
+            affinity: profile,
+            wordCountFilter: .over1m,
+            sortMode: .wordCountDesc
+        )
+        #expect(longResult.items.map(\.book.name) == ["斗破苍穹", "魔天记", "蒸汽神探"])
+
+        // Deterministic shuffle keeps unseen before seen and changes with seed
+        let shuf1 = RecommendationFeedEngine.evaluate(books: all, userState: userState, affinity: profile, sortMode: .shuffle, shuffleSeed: 1)
+        let shuf1Repeat = RecommendationFeedEngine.evaluate(books: all, userState: userState, affinity: profile, sortMode: .shuffle, shuffleSeed: 1)
+        #expect(shuf1.items.map(\.id) == shuf1Repeat.items.map(\.id))
+        #expect(shuf1.items.last?.book.name == "斗破苍穹")
     }
 }
 

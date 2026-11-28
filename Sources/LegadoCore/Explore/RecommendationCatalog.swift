@@ -247,6 +247,10 @@ public struct RecommendedBook: Identifiable, Codable, Equatable, Sendable {
         max(candidateOrigins.count, 1)
     }
 
+    public var estimatedWordCount: Double {
+        RecommendationAggregator.extractWordCount(rawWordCount: wordCount, kind: nil, intro: nil)?.estimate ?? 0
+    }
+
     public func toSearchBook(using origin: RecommendationOrigin? = nil) -> SearchBook {
         let selected = origin ?? primaryOrigin
         var book = SearchBook(
@@ -275,6 +279,7 @@ public struct RecommendationCategoryMeta: Codable, Equatable, Sendable {
     public var attemptedSourceCount: Int
     public var succeededSourceCount: Int
     public var previewTitles: [String]
+    public var currentPage: Int
 
     public init(
         categoryID: String,
@@ -282,7 +287,8 @@ public struct RecommendationCategoryMeta: Codable, Equatable, Sendable {
         bookCount: Int,
         attemptedSourceCount: Int,
         succeededSourceCount: Int,
-        previewTitles: [String]
+        previewTitles: [String],
+        currentPage: Int = 1
     ) {
         self.categoryID = categoryID
         self.updatedAt = updatedAt
@@ -290,6 +296,22 @@ public struct RecommendationCategoryMeta: Codable, Equatable, Sendable {
         self.attemptedSourceCount = attemptedSourceCount
         self.succeededSourceCount = succeededSourceCount
         self.previewTitles = previewTitles
+        self.currentPage = max(currentPage, 1)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case categoryID, updatedAt, bookCount, attemptedSourceCount, succeededSourceCount, previewTitles, currentPage
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        categoryID = try c.decode(String.self, forKey: .categoryID)
+        updatedAt = try c.decode(Date.self, forKey: .updatedAt)
+        bookCount = try c.decode(Int.self, forKey: .bookCount)
+        attemptedSourceCount = try c.decode(Int.self, forKey: .attemptedSourceCount)
+        succeededSourceCount = try c.decode(Int.self, forKey: .succeededSourceCount)
+        previewTitles = try c.decodeIfPresent([String].self, forKey: .previewTitles) ?? []
+        currentPage = max(try c.decodeIfPresent(Int.self, forKey: .currentPage) ?? 1, 1)
     }
 }
 
@@ -299,19 +321,40 @@ public struct RecommendationCategorySnapshot: Codable, Equatable, Sendable {
     public var books: [RecommendedBook]
     public var attemptedSourceCount: Int
     public var succeededSourceCount: Int
+    public var currentPage: Int
+    public var latestBatchBookIDs: Set<String>
 
     public init(
         categoryID: String,
         updatedAt: Date,
         books: [RecommendedBook],
         attemptedSourceCount: Int,
-        succeededSourceCount: Int
+        succeededSourceCount: Int,
+        currentPage: Int = 1,
+        latestBatchBookIDs: Set<String> = []
     ) {
         self.categoryID = categoryID
         self.updatedAt = updatedAt
         self.books = books
         self.attemptedSourceCount = attemptedSourceCount
         self.succeededSourceCount = succeededSourceCount
+        self.currentPage = max(currentPage, 1)
+        self.latestBatchBookIDs = latestBatchBookIDs
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case categoryID, updatedAt, books, attemptedSourceCount, succeededSourceCount, currentPage, latestBatchBookIDs
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        categoryID = try c.decode(String.self, forKey: .categoryID)
+        updatedAt = try c.decode(Date.self, forKey: .updatedAt)
+        books = try c.decode([RecommendedBook].self, forKey: .books)
+        attemptedSourceCount = try c.decode(Int.self, forKey: .attemptedSourceCount)
+        succeededSourceCount = try c.decode(Int.self, forKey: .succeededSourceCount)
+        currentPage = max(try c.decodeIfPresent(Int.self, forKey: .currentPage) ?? 1, 1)
+        latestBatchBookIDs = try c.decodeIfPresent(Set<String>.self, forKey: .latestBatchBookIDs) ?? []
     }
 
     public var meta: RecommendationCategoryMeta {
@@ -321,7 +364,8 @@ public struct RecommendationCategorySnapshot: Codable, Equatable, Sendable {
             bookCount: books.count,
             attemptedSourceCount: attemptedSourceCount,
             succeededSourceCount: succeededSourceCount,
-            previewTitles: Array(books.prefix(3).map(\.name))
+            previewTitles: Array(books.prefix(3).map(\.name)),
+            currentPage: currentPage
         )
     }
 }
@@ -354,6 +398,11 @@ public struct RecommendationSourceEntry: Sendable, Equatable {
         self.source = source
         self.kind = kind
         self.specificity = specificity
+    }
+
+    public var supportsPagination: Bool {
+        guard let url = kind.navigableURL else { return false }
+        return url.contains("{{page") || url.contains("<,")
     }
 }
 
@@ -628,8 +677,27 @@ public struct RecommendationSnapshotStore: Sendable {
         directoryURL.appendingPathComponent("index.json")
     }
 
+    private var userStateURL: URL {
+        directoryURL.appendingPathComponent("user_state.json")
+    }
+
     private func snapshotURL(for categoryID: String) -> URL {
         directoryURL.appendingPathComponent("\(categoryID).json")
+    }
+
+    public func loadUserState() -> RecommendationUserState {
+        guard let data = try? Data(contentsOf: userStateURL) else { return .init() }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return (try? decoder.decode(RecommendationUserState.self, from: data)) ?? .init()
+    }
+
+    public func saveUserState(_ state: RecommendationUserState) throws {
+        try FileManager.default.createDirectory(at: directoryURL, withIntermediateDirectories: true)
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let data = try encoder.encode(state)
+        try writeAtomically(data, to: userStateURL)
     }
 
     public func loadIndex() -> RecommendationIndex {
@@ -724,9 +792,18 @@ public struct RecommendationAggregator: Sendable {
     public func fetchCategory(
         _ category: RecommendationCategory,
         sources: [BookSource],
+        page: Int = 1,
         onProgress: (@Sendable (RecommendationProgress) -> Void)? = nil
     ) async -> RecommendationCategorySnapshot {
-        let entries = RecommendationTaxonomy.matchedEntries(for: category, from: sources)
+        let targetPage = max(page, 1)
+        let allEntries = RecommendationTaxonomy.matchedEntries(for: category, from: sources)
+        let entries: [RecommendationSourceEntry]
+        if targetPage > 1 {
+            let paginated = allEntries.filter(\.supportsPagination)
+            entries = paginated.isEmpty ? allEntries : paginated
+        } else {
+            entries = allEntries
+        }
         let total = entries.count
         guard total > 0 else {
             return RecommendationCategorySnapshot(
@@ -734,7 +811,8 @@ public struct RecommendationAggregator: Sendable {
                 updatedAt: Date(),
                 books: [],
                 attemptedSourceCount: 0,
-                succeededSourceCount: 0
+                succeededSourceCount: 0,
+                currentPage: targetPage
             )
         }
 
@@ -752,7 +830,7 @@ public struct RecommendationAggregator: Sendable {
                 let entry = entries[nextIndex]
                 nextIndex += 1
                 group.addTask {
-                    let books = await fetchEntryWithDeadline(entry)
+                    let books = await fetchEntryWithDeadline(entry, page: targetPage)
                     return (entry, books)
                 }
             }
@@ -787,11 +865,12 @@ public struct RecommendationAggregator: Sendable {
             updatedAt: Date(),
             books: merged,
             attemptedSourceCount: completed,
-            succeededSourceCount: succeeded
+            succeededSourceCount: succeeded,
+            currentPage: targetPage
         )
     }
 
-    private func fetchEntryWithDeadline(_ entry: RecommendationSourceEntry) async -> [SearchBook] {
+    private func fetchEntryWithDeadline(_ entry: RecommendationSourceEntry, page: Int) async -> [SearchBook] {
         let service = exploreService
         let timeout = perSourceTimeout
         let deadline = hardDeadline
@@ -800,7 +879,7 @@ public struct RecommendationAggregator: Sendable {
                 let outcome = await service.explore(
                     source: entry.source,
                     kind: entry.kind,
-                    page: 1,
+                    page: page,
                     timeoutLimit: timeout
                 )
                 return outcome.books
@@ -1174,6 +1253,127 @@ public struct RecommendationAggregator: Sendable {
         })
     }
 
+    public static func canonicalBookKey(name: String, author: String) -> String {
+        let normName = normalizedToken(cleanDisplayTitle(name))
+        let normAuthor = normalizedToken(cleanDisplayAuthor(author))
+        return "\(normName)\u{0}\(normAuthor)"
+    }
+
+    public static func normalizedBookToken(_ value: String) -> String {
+        normalizedToken(value)
+    }
+
+    public static func cleanedTitle(_ raw: String) -> String {
+        cleanDisplayTitle(raw)
+    }
+
+    public static func cleanedAuthor(_ raw: String) -> String {
+        cleanDisplayAuthor(raw)
+    }
+
+    public static func mergeSnapshots(
+        existing: RecommendationCategorySnapshot,
+        incoming: RecommendationCategorySnapshot
+    ) -> (merged: RecommendationCategorySnapshot, newlyAddedIDs: Set<String>) {
+        var booksByID: [String: RecommendedBook] = [:]
+        var orderedIDs: [String] = []
+        var authoredIDsByTitle: [String: [String]] = [:]
+
+        for book in existing.books {
+            booksByID[book.id] = book
+            orderedIDs.append(book.id)
+            let normTitle = normalizedToken(cleanDisplayTitle(book.name))
+            let normAuthor = normalizedToken(cleanDisplayAuthor(book.author))
+            if !normTitle.isEmpty, !normAuthor.isEmpty {
+                authoredIDsByTitle[normTitle, default: []].append(book.id)
+            }
+        }
+
+        let existingIDs = Set(orderedIDs)
+        var newlyAddedIDs = Set<String>()
+
+        for item in incoming.books {
+            var targetID = item.id
+            if booksByID[targetID] == nil {
+                let normTitle = normalizedToken(cleanDisplayTitle(item.name))
+                let normAuthor = normalizedToken(cleanDisplayAuthor(item.author))
+                if normAuthor.isEmpty,
+                   let candidates = authoredIDsByTitle[normTitle],
+                   candidates.count == 1 {
+                    targetID = candidates[0]
+                }
+            }
+
+            if var current = booksByID[targetID] {
+                var originsByURL = Dictionary(
+                    current.candidateOrigins.map { ($0.sourceURL, $0) },
+                    uniquingKeysWith: { first, _ in first }
+                )
+                for origin in item.candidateOrigins where originsByURL[origin.sourceURL] == nil {
+                    originsByURL[origin.sourceURL] = origin
+                }
+                if item.sourceOrder < current.sourceOrder {
+                    current.sourceOrder = item.sourceOrder
+                    current.primaryOrigin = item.primaryOrigin
+                }
+                var mergedOrigins = Array(originsByURL.values)
+                mergedOrigins.sort { lhs, rhs in
+                    if lhs.sourceURL == current.primaryOrigin.sourceURL { return true }
+                    if rhs.sourceURL == current.primaryOrigin.sourceURL { return false }
+                    return lhs.sourceName.localizedStandardCompare(rhs.sourceName) == .orderedAscending
+                }
+                current.candidateOrigins = mergedOrigins
+                if current.coverURL == nil { current.coverURL = item.coverURL }
+                if let incomingIntro = item.intro, incomingIntro.count > (current.intro?.count ?? 0) {
+                    current.intro = incomingIntro
+                }
+                if current.latestChapterTitle == nil { current.latestChapterTitle = item.latestChapterTitle }
+                if current.kind == nil { current.kind = item.kind }
+                if item.estimatedWordCount > current.estimatedWordCount {
+                    current.wordCount = item.wordCount
+                }
+                if current.serialStatus == .unknown && item.serialStatus != .unknown {
+                    current.serialStatus = item.serialStatus
+                }
+                booksByID[targetID] = current
+            } else {
+                booksByID[item.id] = item
+                orderedIDs.append(item.id)
+                if !existingIDs.contains(item.id) {
+                    newlyAddedIDs.insert(item.id)
+                }
+                let normTitle = normalizedToken(cleanDisplayTitle(item.name))
+                let normAuthor = normalizedToken(cleanDisplayAuthor(item.author))
+                if !normTitle.isEmpty, !normAuthor.isEmpty {
+                    authoredIDsByTitle[normTitle, default: []].append(item.id)
+                }
+            }
+        }
+
+        let combined = orderedIDs.compactMap { booksByID[$0] }.sorted { lhs, rhs in
+            if lhs.recommendCount != rhs.recommendCount {
+                return lhs.recommendCount > rhs.recommendCount
+            }
+            let lhsRichness = (lhs.coverURL != nil ? 2 : 0) + (lhs.intro != nil ? 1 : 0) + (!lhs.author.isEmpty ? 1 : 0)
+            let rhsRichness = (rhs.coverURL != nil ? 2 : 0) + (rhs.intro != nil ? 1 : 0) + (!rhs.author.isEmpty ? 1 : 0)
+            if lhsRichness != rhsRichness {
+                return lhsRichness > rhsRichness
+            }
+            return lhs.sourceOrder < rhs.sourceOrder
+        }
+
+        let snapshot = RecommendationCategorySnapshot(
+            categoryID: existing.categoryID,
+            updatedAt: incoming.updatedAt,
+            books: combined,
+            attemptedSourceCount: incoming.attemptedSourceCount,
+            succeededSourceCount: incoming.succeededSourceCount,
+            currentPage: max(existing.currentPage, incoming.currentPage),
+            latestBatchBookIDs: newlyAddedIDs
+        )
+        return (snapshot, newlyAddedIDs)
+    }
+
     private static func isInvalidRecommendationTitle(_ name: String, author: String) -> Bool {
         guard !name.isEmpty, name.count <= 60 else { return true }
         let lower = name.lowercased()
@@ -1189,5 +1389,465 @@ public struct RecommendationAggregator: Sendable {
             return true
         }
         return false
+    }
+}
+
+public struct DismissedBookRecord: Codable, Equatable, Identifiable, Sendable {
+    public var id: String
+    public var name: String
+    public var author: String
+    public var dismissedAt: Date
+
+    public init(id: String, name: String, author: String, dismissedAt: Date = Date()) {
+        self.id = id
+        self.name = name
+        self.author = author
+        self.dismissedAt = dismissedAt
+    }
+
+    public init(book: RecommendedBook, dismissedAt: Date = Date()) {
+        self.id = book.id
+        self.name = book.name
+        self.author = book.author
+        self.dismissedAt = dismissedAt
+    }
+}
+
+public struct RecommendationUserState: Codable, Equatable, Sendable {
+    public var dismissedBooks: [DismissedBookRecord]
+    public var seenBookIDs: Set<String>
+    public var hideShelfBooks: Bool
+
+    public init(
+        dismissedBooks: [DismissedBookRecord] = [],
+        seenBookIDs: Set<String> = [],
+        hideShelfBooks: Bool = true
+    ) {
+        self.dismissedBooks = dismissedBooks
+        self.seenBookIDs = seenBookIDs
+        self.hideShelfBooks = hideShelfBooks
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case dismissedBooks, seenBookIDs, hideShelfBooks
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        dismissedBooks = try c.decodeIfPresent([DismissedBookRecord].self, forKey: .dismissedBooks) ?? []
+        seenBookIDs = try c.decodeIfPresent(Set<String>.self, forKey: .seenBookIDs) ?? []
+        hideShelfBooks = try c.decodeIfPresent(Bool.self, forKey: .hideShelfBooks) ?? true
+    }
+
+    public func dismissedTitleMap() -> [String: Set<String>] {
+        var map: [String: Set<String>] = [:]
+        for item in dismissedBooks {
+            let normTitle = RecommendationAggregator.normalizedBookToken(
+                RecommendationAggregator.cleanedTitle(item.name)
+            )
+            let normAuthor = RecommendationAggregator.normalizedBookToken(
+                RecommendationAggregator.cleanedAuthor(item.author)
+            )
+            guard !normTitle.isEmpty else { continue }
+            map[normTitle, default: []].insert(normAuthor)
+        }
+        return map
+    }
+
+    public func isDismissed(_ book: RecommendedBook, titleMap: [String: Set<String>]? = nil) -> Bool {
+        if dismissedBooks.contains(where: { $0.id == book.id }) {
+            return true
+        }
+        let lookup = titleMap ?? dismissedTitleMap()
+        let normTitle = RecommendationAggregator.normalizedBookToken(
+            RecommendationAggregator.cleanedTitle(book.name)
+        )
+        guard let authors = lookup[normTitle] else { return false }
+        let normAuthor = RecommendationAggregator.normalizedBookToken(
+            RecommendationAggregator.cleanedAuthor(book.author)
+        )
+        return normAuthor.isEmpty || authors.contains("") || authors.contains(normAuthor)
+    }
+}
+
+public enum RecommendationStatusFilter: String, CaseIterable, Codable, Sendable {
+    case all = "全部"
+    case serializing = "连载"
+    case completed = "完本"
+}
+
+public enum RecommendationWordCountFilter: String, CaseIterable, Codable, Sendable {
+    case all = "不限字数"
+    case over500k = "50万字+"
+    case over1m = "100万字+"
+
+    public var minimumWordCount: Double {
+        switch self {
+        case .all: return 0
+        case .over500k: return 500_000
+        case .over1m: return 1_000_000
+        }
+    }
+}
+
+public enum RecommendationSortMode: String, CaseIterable, Codable, Sendable {
+    case hot = "多源热推"
+    case affinity = "猜你喜欢"
+    case shuffle = "随机漫游"
+    case hiddenGems = "冷门遗珠"
+    case wordCountDesc = "长篇优先"
+
+    public var systemImage: String {
+        switch self {
+        case .hot: return "flame"
+        case .affinity: return "sparkles"
+        case .shuffle: return "shuffle"
+        case .hiddenGems: return "diamond"
+        case .wordCountDesc: return "text.book.closed"
+        }
+    }
+}
+
+public struct RecommendationAffinityMatch: Equatable, Sendable {
+    public let isOnShelf: Bool
+    public let isSameAuthor: Bool
+    public let matchedTags: [String]
+    public let score: Double
+
+    public var badgeTitle: String? {
+        if isSameAuthor { return "同作者" }
+        if score >= 12 { return "合你口味" }
+        return nil
+    }
+
+    public static let none = RecommendationAffinityMatch(
+        isOnShelf: false,
+        isSameAuthor: false,
+        matchedTags: [],
+        score: 0
+    )
+}
+
+public struct RecommendationAffinityProfile: Equatable, Sendable {
+    public let shelfBookKeys: Set<String>
+    public let shelfAuthorsByTitle: [String: Set<String>]
+    public let favoriteAuthors: [String: Int]
+    public let favoriteTagKeywords: [String: Int]
+
+    public var isEmpty: Bool {
+        shelfBookKeys.isEmpty
+    }
+
+    public static let empty = RecommendationAffinityProfile(
+        shelfBookKeys: [],
+        shelfAuthorsByTitle: [:],
+        favoriteAuthors: [:],
+        favoriteTagKeywords: [:]
+    )
+
+    private static let ignoredTagTokens: Set<String> = [
+        "连载", "连载中", "完结", "已完结", "完本", "全本", "已完成", "更新中", "新书",
+        "小说", "作品", "其他", "其它", "免费", "热门", "排行", "榜单", "推荐", "精选",
+        "签约", "上架", "vip", "免费小说", "电子书", "本地"
+    ]
+
+    public static func build(from shelfBooks: [Book]) -> RecommendationAffinityProfile {
+        var keys = Set<String>()
+        var authorsByTitle: [String: Set<String>] = [:]
+        var authors: [String: Int] = [:]
+        var tags: [String: Int] = [:]
+
+        for book in shelfBooks {
+            let cleanTitle = RecommendationAggregator.cleanedTitle(book.name)
+            let cleanAuthor = RecommendationAggregator.cleanedAuthor(book.author)
+            let normTitle = RecommendationAggregator.normalizedBookToken(cleanTitle)
+            let normAuthor = RecommendationAggregator.normalizedBookToken(cleanAuthor)
+            guard !normTitle.isEmpty else { continue }
+
+            keys.insert("\(normTitle)\u{0}\(normAuthor)")
+            authorsByTitle[normTitle, default: []].insert(normAuthor)
+            if !normAuthor.isEmpty {
+                authors[normAuthor, default: 0] += 1
+            }
+            for token in extractGenreTags(from: book.kind) + extractGenreTags(from: book.customTag) {
+                tags[token, default: 0] += 1
+            }
+        }
+
+        return RecommendationAffinityProfile(
+            shelfBookKeys: keys,
+            shelfAuthorsByTitle: authorsByTitle,
+            favoriteAuthors: authors,
+            favoriteTagKeywords: tags
+        )
+    }
+
+    public func match(for book: RecommendedBook) -> RecommendationAffinityMatch {
+        let normTitle = RecommendationAggregator.normalizedBookToken(
+            RecommendationAggregator.cleanedTitle(book.name)
+        )
+        let normAuthor = RecommendationAggregator.normalizedBookToken(
+            RecommendationAggregator.cleanedAuthor(book.author)
+        )
+
+        var onShelf = shelfBookKeys.contains(book.id)
+        if !onShelf, let shelfAuthors = shelfAuthorsByTitle[normTitle] {
+            if normAuthor.isEmpty || shelfAuthors.contains("") || shelfAuthors.contains(normAuthor) {
+                onShelf = true
+            }
+        }
+
+        let authorWeight = (!onShelf && !normAuthor.isEmpty) ? (favoriteAuthors[normAuthor] ?? 0) : 0
+        let sameAuthor = authorWeight > 0
+
+        var matchedTags: [(tag: String, weight: Int)] = []
+        if !favoriteTagKeywords.isEmpty {
+            let candidateTags = Set(
+                Self.extractGenreTags(from: book.kind)
+                    + Self.extractGenreTags(from: book.primaryOrigin.kindTitle)
+            )
+            for tag in candidateTags {
+                if let weight = favoriteTagKeywords[tag] {
+                    matchedTags.append((tag, weight))
+                }
+            }
+            matchedTags.sort {
+                if $0.weight != $1.weight { return $0.weight > $1.weight }
+                return $0.tag < $1.tag
+            }
+        }
+
+        let tagWeightSum = matchedTags.prefix(3).reduce(0) { $0 + min($1.weight, 3) }
+        let score = (sameAuthor ? 100.0 + Double(min(authorWeight, 5)) * 15.0 : 0.0)
+            + Double(tagWeightSum) * 12.0
+
+        return RecommendationAffinityMatch(
+            isOnShelf: onShelf,
+            isSameAuthor: sameAuthor,
+            matchedTags: matchedTags.prefix(2).map(\.tag),
+            score: score
+        )
+    }
+
+    public static func extractGenreTags(from raw: String?) -> [String] {
+        guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return []
+        }
+        let separators = CharacterSet(charactersIn: ",，、/|·;； \t\r\n[]【】()（）")
+        let parts = raw.components(separatedBy: separators)
+        var result: [String] = []
+        var seen = Set<String>()
+        for part in parts {
+            let trimmed = part.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard trimmed.count >= 2, trimmed.count <= 6 else { continue }
+            let lower = trimmed.lowercased()
+            if ignoredTagTokens.contains(lower) { continue }
+            if lower.contains("万") || lower.contains("字") || lower.contains("年") || lower.contains("月") { continue }
+            if lower.allSatisfy({ $0.isNumber || $0 == "-" || $0 == ":" || $0 == "." }) { continue }
+            if seen.insert(lower).inserted {
+                result.append(lower)
+            }
+        }
+        return result
+    }
+}
+
+public struct RecommendationFeedResult: Equatable, Sendable {
+    public struct Item: Identifiable, Equatable, Sendable {
+        public let book: RecommendedBook
+        public let affinity: RecommendationAffinityMatch
+        public let isSeen: Bool
+        public let isNewBatch: Bool
+
+        public var id: String { book.id }
+    }
+
+    public let items: [Item]
+    public let visiblePoolCount: Int
+    public let serializingCount: Int
+    public let completedCount: Int
+    public let newBatchCount: Int
+    public let hiddenShelfCount: Int
+    public let hiddenDismissedCount: Int
+}
+
+public enum RecommendationFeedEngine {
+    public static func evaluate(
+        books: [RecommendedBook],
+        newlyDiscoveredIDs: Set<String> = [],
+        userState: RecommendationUserState = .init(),
+        affinity: RecommendationAffinityProfile = .empty,
+        statusFilter: RecommendationStatusFilter = .all,
+        wordCountFilter: RecommendationWordCountFilter = .all,
+        onlyMultiSource: Bool = false,
+        onlyNewBatch: Bool = false,
+        query: String = "",
+        sortMode: RecommendationSortMode = .hot,
+        shuffleSeed: UInt64 = 1
+    ) -> RecommendationFeedResult {
+        let dismissedMap = userState.dismissedTitleMap()
+        var hiddenDismissed = 0
+        var hiddenShelf = 0
+        var visiblePool: [RecommendationFeedResult.Item] = []
+        visiblePool.reserveCapacity(books.count)
+
+        for book in books {
+            if userState.isDismissed(book, titleMap: dismissedMap) {
+                hiddenDismissed += 1
+                continue
+            }
+            let match = affinity.match(for: book)
+            if userState.hideShelfBooks && match.isOnShelf {
+                hiddenShelf += 1
+                continue
+            }
+            visiblePool.append(.init(
+                book: book,
+                affinity: match,
+                isSeen: userState.seenBookIDs.contains(book.id),
+                isNewBatch: newlyDiscoveredIDs.contains(book.id)
+            ))
+        }
+
+        let serializingCount = visiblePool.filter { $0.book.serialStatus == .serializing }.count
+        let completedCount = visiblePool.filter { $0.book.serialStatus == .completed }.count
+        let newBatchCount = visiblePool.filter(\.isNewBatch).count
+
+        var filtered = visiblePool
+        switch statusFilter {
+        case .all:
+            break
+        case .serializing:
+            filtered = filtered.filter { $0.book.serialStatus == .serializing }
+        case .completed:
+            filtered = filtered.filter { $0.book.serialStatus == .completed }
+        }
+
+        if wordCountFilter != .all {
+            let minCount = wordCountFilter.minimumWordCount
+            filtered = filtered.filter { $0.book.estimatedWordCount >= minCount }
+        }
+
+        if onlyMultiSource {
+            filtered = filtered.filter { $0.book.recommendCount >= 2 }
+        }
+
+        if onlyNewBatch {
+            filtered = filtered.filter(\.isNewBatch)
+        }
+
+        let trimmedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedQuery.isEmpty {
+            filtered = filtered.filter {
+                $0.book.name.localizedCaseInsensitiveContains(trimmedQuery)
+                    || $0.book.author.localizedCaseInsensitiveContains(trimmedQuery)
+            }
+        }
+
+        switch sortMode {
+        case .hot:
+            filtered.sort { lhs, rhs in
+                if lhs.isSeen != rhs.isSeen { return !lhs.isSeen }
+                if lhs.book.recommendCount != rhs.book.recommendCount {
+                    return lhs.book.recommendCount > rhs.book.recommendCount
+                }
+                let lhsRich = richnessScore(lhs.book)
+                let rhsRich = richnessScore(rhs.book)
+                if lhsRich != rhsRich { return lhsRich > rhsRich }
+                return lhs.book.sourceOrder < rhs.book.sourceOrder
+            }
+        case .affinity:
+            filtered.sort { lhs, rhs in
+                if lhs.isSeen != rhs.isSeen { return !lhs.isSeen }
+                if lhs.affinity.score != rhs.affinity.score {
+                    return lhs.affinity.score > rhs.affinity.score
+                }
+                if lhs.isNewBatch != rhs.isNewBatch { return lhs.isNewBatch }
+                if lhs.book.recommendCount != rhs.book.recommendCount {
+                    return lhs.book.recommendCount > rhs.book.recommendCount
+                }
+                return lhs.book.sourceOrder < rhs.book.sourceOrder
+            }
+        case .shuffle:
+            filtered.sort { lhs, rhs in
+                if lhs.isSeen != rhs.isSeen { return !lhs.isSeen }
+                let lh = seededHash(lhs.book.id, seed: shuffleSeed)
+                let rh = seededHash(rhs.book.id, seed: shuffleSeed)
+                if lh != rh { return lh < rh }
+                return lhs.book.id < rhs.book.id
+            }
+        case .hiddenGems:
+            filtered.sort { lhs, rhs in
+                if lhs.isSeen != rhs.isSeen { return !lhs.isSeen }
+                let ls = hiddenGemScore(lhs.book)
+                let rs = hiddenGemScore(rhs.book)
+                if ls != rs { return ls > rs }
+                if lhs.book.estimatedWordCount != rhs.book.estimatedWordCount {
+                    return lhs.book.estimatedWordCount > rhs.book.estimatedWordCount
+                }
+                return lhs.book.sourceOrder < rhs.book.sourceOrder
+            }
+        case .wordCountDesc:
+            filtered.sort { lhs, rhs in
+                if lhs.book.estimatedWordCount != rhs.book.estimatedWordCount {
+                    return lhs.book.estimatedWordCount > rhs.book.estimatedWordCount
+                }
+                if lhs.isSeen != rhs.isSeen { return !lhs.isSeen }
+                if lhs.book.recommendCount != rhs.book.recommendCount {
+                    return lhs.book.recommendCount > rhs.book.recommendCount
+                }
+                return lhs.book.sourceOrder < rhs.book.sourceOrder
+            }
+        }
+
+        return RecommendationFeedResult(
+            items: filtered,
+            visiblePoolCount: visiblePool.count,
+            serializingCount: serializingCount,
+            completedCount: completedCount,
+            newBatchCount: newBatchCount,
+            hiddenShelfCount: hiddenShelf,
+            hiddenDismissedCount: hiddenDismissed
+        )
+    }
+
+    private static func richnessScore(_ book: RecommendedBook) -> Int {
+        (book.coverURL != nil ? 2 : 0) + (book.intro != nil ? 1 : 0) + (!book.author.isEmpty ? 1 : 0)
+    }
+
+    private static func hiddenGemScore(_ book: RecommendedBook) -> Int {
+        var score = 0
+        let count = book.recommendCount
+        if (2...6).contains(count) {
+            score += 50 + count * 3
+        } else if (7...12).contains(count) {
+            score += 20
+        } else if count >= 13 {
+            score -= 15
+        } else {
+            score -= 5
+        }
+        if let intro = book.intro, intro.count >= 30 { score += 12 }
+        if book.coverURL != nil { score += 6 }
+        if !book.author.isEmpty { score += 5 }
+        let wc = book.estimatedWordCount
+        if wc >= 1_000_000 { score += 18 }
+        else if wc >= 500_000 { score += 12 }
+        else if wc >= 200_000 { score += 6 }
+        return score
+    }
+
+    private static func seededHash(_ value: String, seed: UInt64) -> UInt64 {
+        var hash: UInt64 = 14_695_981_039_346_656_037 ^ seed
+        for byte in value.utf8 {
+            hash ^= UInt64(byte)
+            hash &*= 1_099_511_628_211
+        }
+        hash ^= hash >> 30
+        hash &*= 0xbf58476d1ce4e5b9
+        hash ^= hash >> 27
+        hash &*= 0x94d049bb133111eb
+        hash ^= hash >> 31
+        return hash
     }
 }

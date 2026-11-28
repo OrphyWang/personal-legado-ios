@@ -141,6 +141,9 @@ struct RecommendationHomeSection: View {
                     if recommendations.isUpdatingAll {
                         Text("正在更新：\(cat.title)（\(recommendations.allCategoriesCompleted + 1)/\(max(recommendations.allCategoriesTotal, 1)) 类）")
                             .font(.footnote.weight(.medium))
+                    } else if recommendations.activeFetchPage > 1 {
+                        Text("正在挖掘：\(cat.title) 第 \(recommendations.activeFetchPage) 页")
+                            .font(.footnote.weight(.medium))
                     } else {
                         Text("正在更新：\(cat.title)")
                             .font(.footnote.weight(.medium))
@@ -236,7 +239,8 @@ private struct RecommendationCategoryCard: View {
             }
 
             if let meta, meta.bookCount > 0 {
-                Text("已聚合 \(meta.bookCount) 本 · \(RecommendationHomeSection.shortDateString(meta.updatedAt))")
+                let pageTag = meta.currentPage > 1 ? " · 第\(meta.currentPage)页" : ""
+                Text("已聚合 \(meta.bookCount) 本\(pageTag) · \(RecommendationHomeSection.shortDateString(meta.updatedAt))")
                     .font(.caption2.weight(.medium))
                     .foregroundStyle(ReadingTheme.ink.opacity(0.7))
                     .lineLimit(1)
@@ -269,24 +273,18 @@ private struct RecommendationCategoryCard: View {
 }
 
 struct RecommendationCategoryDetailView: View {
-    enum SortMode: String, CaseIterable {
-        case hot = "多源热推"
-        case order = "默认顺序"
-    }
-
-    enum StatusFilter: String, CaseIterable {
-        case all = "全部状态"
-        case serializing = "连载"
-        case completed = "完本"
-    }
-
     let category: RecommendationCategory
     @EnvironmentObject private var sourceLibrary: SourceLibraryModel
+    @EnvironmentObject private var bookLibrary: BookLibraryModel
     @EnvironmentObject private var recommendations: RecommendationViewModel
-    @State private var statusFilter: StatusFilter = .all
+    @State private var statusFilter: RecommendationStatusFilter = .all
+    @State private var wordCountFilter: RecommendationWordCountFilter = .all
     @State private var onlyMultiSource = false
-    @State private var sortMode: SortMode = .hot
+    @State private var onlyNewBatch = false
+    @State private var sortMode: RecommendationSortMode = .hot
+    @State private var shuffleSeed: UInt64 = 1
     @State private var filterText = ""
+    @State private var showsDismissedManager = false
 
     private var snapshot: RecommendationCategorySnapshot? {
         recommendations.snapshot(for: category)
@@ -300,47 +298,35 @@ struct RecommendationCategoryDetailView: View {
         recommendations.sourceCount(for: category, in: sourceLibrary.sources)
     }
 
-    private var serializingCount: Int {
-        (snapshot?.books ?? []).filter { $0.serialStatus == .serializing }.count
+    private var paginatedSourcesCount: Int {
+        recommendations.paginatedSourceCount(for: category, in: sourceLibrary.sources)
     }
 
-    private var completedCount: Int {
-        (snapshot?.books ?? []).filter { $0.serialStatus == .completed }.count
+    private var affinityProfile: RecommendationAffinityProfile {
+        RecommendationAffinityProfile.build(from: bookLibrary.books)
     }
 
-    private var displayedBooks: [RecommendedBook] {
-        var list = snapshot?.books ?? []
-        switch statusFilter {
-        case .all:
-            break
-        case .serializing:
-            list = list.filter { $0.serialStatus == .serializing }
-        case .completed:
-            list = list.filter { $0.serialStatus == .completed }
-        }
-        if onlyMultiSource {
-            list = list.filter { $0.recommendCount >= 2 }
-        }
-        let query = filterText.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !query.isEmpty {
-            list = list.filter {
-                $0.name.localizedCaseInsensitiveContains(query)
-                    || $0.author.localizedCaseInsensitiveContains(query)
-            }
-        }
-        if sortMode == .order {
-            list.sort {
-                if $0.sourceOrder != $1.sourceOrder { return $0.sourceOrder < $1.sourceOrder }
-                return $0.recommendCount > $1.recommendCount
-            }
-        }
-        return list
+    private var feedResult: RecommendationFeedResult {
+        RecommendationFeedEngine.evaluate(
+            books: snapshot?.books ?? [],
+            newlyDiscoveredIDs: snapshot?.latestBatchBookIDs ?? [],
+            userState: recommendations.userState,
+            affinity: affinityProfile,
+            statusFilter: statusFilter,
+            wordCountFilter: wordCountFilter,
+            onlyMultiSource: onlyMultiSource,
+            onlyNewBatch: onlyNewBatch,
+            query: filterText,
+            sortMode: sortMode,
+            shuffleSeed: shuffleSeed
+        )
     }
 
     var body: some View {
+        let result = feedResult
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
-                summaryBar
+                summaryBar(result: result)
                     .padding(.bottom, 12)
 
                 if isUpdatingThis {
@@ -348,40 +334,89 @@ struct RecommendationCategoryDetailView: View {
                         .padding(.bottom, 12)
                 }
 
-                if let error = recommendations.errorMessage {
-                    Text(error)
-                        .font(.caption)
-                        .foregroundStyle(.orange)
+                if let dismissed = recommendations.lastDismissedRecord {
+                    undoDismissBanner(record: dismissed)
                         .padding(.bottom, 10)
                 }
 
+                if let notice = recommendations.noticeMessage {
+                    inlineBanner(text: notice, isError: false) {
+                        recommendations.noticeMessage = nil
+                    }
+                    .padding(.bottom, 10)
+                }
+
+                if let error = recommendations.errorMessage {
+                    inlineBanner(text: error, isError: true) {
+                        recommendations.errorMessage = nil
+                    }
+                    .padding(.bottom, 10)
+                }
+
                 if let snap = snapshot, !snap.books.isEmpty {
-                    filterAndSortBar(totalCount: snap.books.count)
+                    filterAndSortBar(result: result)
                         .padding(.bottom, 8)
                     if snap.books.count > 8 {
                         localSearchBar
                             .padding(.bottom, 8)
                     }
 
-                    if displayedBooks.isEmpty {
-                        ReadingUnavailableView(
-                            "没有符合筛选条件的书籍",
-                            systemImage: "line.3.horizontal.decrease.circle",
-                            description: Text("试试切换「全部」状态、关闭「仅看多源」或清空筛选关键词。")
-                        )
-                        .padding(.vertical, 40)
+                    if result.items.isEmpty {
+                        emptyFilteredPrompt(result: result)
                     } else {
-                        ForEach(displayedBooks) { book in
-                            NavigationLink {
-                                if let target = recommendations.resolveOpeningTarget(for: book, in: sourceLibrary.sources) {
-                                    BookDetailView(searchBook: target.searchBook, source: target.source)
-                                } else {
-                                    SearchView(initialKeyword: book.name)
+                        ForEach(Array(result.items.enumerated()), id: \.element.id) { index, item in
+                            HStack(alignment: .top, spacing: 6) {
+                                NavigationLink {
+                                    if let target = recommendations.resolveOpeningTarget(for: item.book, in: sourceLibrary.sources) {
+                                        BookDetailView(searchBook: target.searchBook, source: target.source)
+                                    } else {
+                                        SearchView(initialKeyword: item.book.name)
+                                    }
+                                } label: {
+                                    RecommendationBookRow(item: item)
                                 }
-                            } label: {
-                                RecommendationBookRow(book: book)
+                                .buttonStyle(.plain)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+
+                                VStack(spacing: 12) {
+                                    Image(systemName: "chevron.right")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.tertiary)
+                                    Button {
+                                        withAnimation(.easeInOut(duration: 0.2)) {
+                                            recommendations.dismissBook(item.book)
+                                        }
+                                    } label: {
+                                        Image(systemName: "eye.slash")
+                                            .font(.system(size: 13))
+                                            .foregroundStyle(.secondary.opacity(0.75))
+                                            .frame(width: 28, height: 28)
+                                            .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityLabel("不感兴趣：\(item.book.name)")
+                                    .accessibilityIdentifier("recommend.dismiss.\(index)")
+                                }
+                                .padding(.top, 16)
                             }
-                            .buttonStyle(.plain)
+                            .overlay(alignment: .bottom) {
+                                Rectangle().fill(ReadingTheme.separator).frame(height: 0.5)
+                                    .padding(.leading, 67)
+                            }
+                            .contextMenu {
+                                Button(role: .destructive) {
+                                    withAnimation(.easeInOut(duration: 0.2)) {
+                                        recommendations.dismissBook(item.book)
+                                    }
+                                } label: {
+                                    Label("不感兴趣（永久隐藏）", systemImage: "eye.slash")
+                                }
+                                Button {
+                                    recommendations.markBooksAsSeen([item.book])
+                                } label: {
+                                    Label("标记已浏览（沉底降权）", systemImage: "checkmark.circle")
+                                }
+                            }
                         }
                     }
                 } else if !isUpdatingThis {
@@ -403,45 +438,136 @@ struct RecommendationCategoryDetailView: View {
                     .foregroundStyle(.red)
                     .accessibilityIdentifier("recommend.stopCategory")
                 } else {
-                    Button {
-                        recommendations.updateCategory(category, sources: sourceLibrary.sources)
+                    Menu {
+                        if let snap = snapshot, !snap.books.isEmpty {
+                            Button {
+                                onlyNewBatch = false
+                                recommendations.digNextPage(for: category, sources: sourceLibrary.sources)
+                            } label: {
+                                Label(
+                                    "挖下一页新书（第 \(snap.currentPage + 1) 页）",
+                                    systemImage: "arrow.down.circle"
+                                )
+                            }
+                            .disabled(availableSourcesCount == 0 || recommendations.isUpdating)
+                        }
+
+                        Button {
+                            onlyNewBatch = false
+                            recommendations.updateCategory(category, sources: sourceLibrary.sources)
+                        } label: {
+                            Label(
+                                snapshot == nil ? "更新本类（第 1 页）" : "重置回第 1 页（热门首页）",
+                                systemImage: "arrow.clockwise"
+                            )
+                        }
+                        .disabled(availableSourcesCount == 0 || recommendations.isUpdating)
+
+                        if !result.items.isEmpty {
+                            Divider()
+                            Button {
+                                let batch = Array(result.items.prefix(20).map(\.book))
+                                recommendations.markBooksAsSeen(batch)
+                            } label: {
+                                Label("标记当前前 20 本已看过（沉底）", systemImage: "checkmark.circle")
+                            }
+                        }
+
+                        if !recommendations.userState.seenBookIDs.isEmpty {
+                            Button {
+                                recommendations.clearSeenHistory()
+                            } label: {
+                                Label(
+                                    "清空已浏览记录（\(recommendations.userState.seenBookIDs.count) 本）",
+                                    systemImage: "arrow.uturn.backward"
+                                )
+                            }
+                        }
+
+                        Divider()
+                        Button {
+                            showsDismissedManager = true
+                        } label: {
+                            Label(
+                                "管理已屏蔽书籍（\(recommendations.userState.dismissedBooks.count) 本）",
+                                systemImage: "eye.slash"
+                            )
+                        }
                     } label: {
-                        Label("更新本类", systemImage: "arrow.clockwise")
-                            .labelStyle(.titleAndIcon)
-                            .font(.subheadline.weight(.semibold))
+                        Image(systemName: "ellipsis.circle")
+                            .font(.body.weight(.medium))
                     }
-                    .disabled(availableSourcesCount == 0 || recommendations.isUpdating)
-                    .accessibilityIdentifier("recommend.updateCategory")
+                    .accessibilityLabel("更多推荐操作")
+                    .accessibilityIdentifier("recommend.moreMenu")
                 }
             }
         }
+        .sheet(isPresented: $showsDismissedManager) {
+            DismissedBooksManagementSheet()
+                .environmentObject(recommendations)
+        }
         .task {
             recommendations.loadCachedSnapshot(for: category)
+            if bookLibrary.books.isEmpty {
+                await bookLibrary.load()
+            }
         }
     }
 
-    private var summaryBar: some View {
-        HStack {
+    private func summaryBar(result: RecommendationFeedResult) -> some View {
+        HStack(spacing: 10) {
             if let snap = snapshot {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("上次更新：\(RecommendationHomeSection.shortDateString(snap.updatedAt))")
+                    Text("上次更新：\(RecommendationHomeSection.shortDateString(snap.updatedAt)) · 已挖第 \(snap.currentPage) 页")
                         .font(.caption.weight(.medium))
-                        .foregroundStyle(ReadingTheme.ink.opacity(0.75))
-                    Text("共聚合 \(snap.books.count) 本 · 来自 \(snap.succeededSourceCount)/\(snap.attemptedSourceCount) 个书源（非自动刷新）")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(ReadingTheme.ink.opacity(0.78))
+                        .lineLimit(1)
+                    if result.hiddenShelfCount > 0 || result.hiddenDismissedCount > 0 {
+                        Text("共 \(snap.books.count) 本 · \(snap.succeededSourceCount)/\(snap.attemptedSourceCount) 源 · 已过滤书架 \(result.hiddenShelfCount) / 屏蔽 \(result.hiddenDismissedCount)")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    } else {
+                        Text("共聚合 \(snap.books.count) 本 · 来自 \(snap.succeededSourceCount)/\(snap.attemptedSourceCount) 个书源（非自动刷新）")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                if !isUpdatingThis {
+                    Button {
+                        onlyNewBatch = false
+                        recommendations.digNextPage(for: category, sources: sourceLibrary.sources)
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "arrow.down.circle.fill")
+                                .font(.caption)
+                            Text("挖第\(snap.currentPage + 1)页")
+                                .font(.caption.weight(.semibold))
+                        }
+                        .foregroundStyle(ReadingTheme.onAccent)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 7)
+                        .background(ReadingTheme.accentFill, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(availableSourcesCount == 0 || recommendations.isUpdating)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .accessibilityIdentifier("recommend.digNextPage")
                 }
             } else {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("尚未拉取「\(category.title)」推荐")
                         .font(.caption.weight(.medium))
                         .foregroundStyle(ReadingTheme.ink.opacity(0.75))
-                    Text("当前启用书源中共有 \(availableSourcesCount) 个支持本分类")
+                    Text("当前共有 \(availableSourcesCount) 个书源支持本分类（其中 \(paginatedSourcesCount) 源支持深度翻页）")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
+                Spacer()
             }
-            Spacer()
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 11)
@@ -451,8 +577,13 @@ struct RecommendationCategoryDetailView: View {
     private var detailProgressCard: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("正在并发拉取「\(category.title)」…")
-                    .font(.footnote.weight(.medium))
+                if recommendations.activeFetchPage > 1 {
+                    Text("正在挖掘「\(category.title)」第 \(recommendations.activeFetchPage) 页新书…")
+                        .font(.footnote.weight(.medium))
+                } else {
+                    Text("正在并发拉取「\(category.title)」…")
+                        .font(.footnote.weight(.medium))
+                }
                 Spacer()
                 Text("\(recommendations.progressCompleted)/\(max(recommendations.progressTotal, 1)) 源")
                     .font(.caption.monospacedDigit())
@@ -471,47 +602,202 @@ struct RecommendationCategoryDetailView: View {
         .background(ReadingTheme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
-    private func filterAndSortBar(totalCount: Int) -> some View {
+    private func undoDismissBanner(record: DismissedBookRecord) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "eye.slash.fill")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Text("已屏蔽《\(record.name)》")
+                .font(.caption)
+                .foregroundStyle(ReadingTheme.ink)
+                .lineLimit(1)
+            Spacer()
+            Button("撤销") {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    recommendations.undoLastDismiss()
+                }
+            }
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(ReadingTheme.accent)
+            .accessibilityIdentifier("recommend.undoDismiss")
+            Button {
+                recommendations.lastDismissedRecord = nil
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(4)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(ReadingTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    private func inlineBanner(text: String, isError: Bool, dismiss: @escaping () -> Void) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: isError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                .foregroundStyle(isError ? Color.orange : Color.green)
+                .font(.footnote)
+            Text(text)
+                .font(.caption)
+                .foregroundStyle(ReadingTheme.ink)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button {
+                dismiss()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(4)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(ReadingTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    private func filterAndSortBar(result: RecommendationFeedResult) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
-                    statusChip(title: "全部 (\(totalCount))", target: .all, id: "recommend.filter.all")
-                    statusChip(title: "连载 (\(serializingCount))", target: .serializing, id: "recommend.filter.serializing")
-                    statusChip(title: "完本 (\(completedCount))", target: .completed, id: "recommend.filter.completed")
+                    statusChip(title: "全部 (\(result.visiblePoolCount))", target: .all, id: "recommend.filter.all")
+                    statusChip(title: "连载 (\(result.serializingCount))", target: .serializing, id: "recommend.filter.serializing")
+                    statusChip(title: "完本 (\(result.completedCount))", target: .completed, id: "recommend.filter.completed")
+
+                    Menu {
+                        ForEach(RecommendationWordCountFilter.allCases, id: \.self) { option in
+                            Button {
+                                wordCountFilter = option
+                            } label: {
+                                if wordCountFilter == option {
+                                    Label(option.rawValue, systemImage: "checkmark")
+                                } else {
+                                    Text(option.rawValue)
+                                }
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(wordCountFilter.rawValue)
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 9, weight: .semibold))
+                        }
+                        .font(.caption.weight(.medium))
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 6)
+                        .background(
+                            wordCountFilter == .all ? ReadingTheme.groupedCanvas : ReadingTheme.accentFill,
+                            in: Capsule()
+                        )
+                        .foregroundStyle(wordCountFilter == .all ? ReadingTheme.ink : ReadingTheme.onAccent)
+                    }
+                    .accessibilityIdentifier("recommend.filter.wordCount")
+
+                    if result.newBatchCount > 0 {
+                        Button {
+                            onlyNewBatch.toggle()
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "sparkles")
+                                    .font(.caption2)
+                                Text("本批新书 (\(result.newBatchCount))")
+                                    .font(.caption.weight(.medium))
+                            }
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 6)
+                            .background(
+                                onlyNewBatch ? Color.teal.opacity(0.18) : ReadingTheme.groupedCanvas,
+                                in: Capsule()
+                            )
+                            .foregroundStyle(onlyNewBatch ? Color.teal : ReadingTheme.ink)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("recommend.filter.newBatch")
+                    }
                 }
             }
 
             HStack(spacing: 8) {
-                Button {
-                    onlyMultiSource.toggle()
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: onlyMultiSource ? "checkmark.circle.fill" : "flame")
-                            .font(.caption2)
-                        Text("仅看多源力推 (≥2源)")
-                            .font(.caption.weight(.medium))
-                    }
-                    .padding(.horizontal, 11)
-                    .padding(.vertical, 6)
-                    .background(
-                        onlyMultiSource ? Color.orange.opacity(0.16) : ReadingTheme.groupedCanvas,
-                        in: Capsule()
-                    )
-                    .foregroundStyle(onlyMultiSource ? Color.orange : ReadingTheme.ink)
-                }
-                .buttonStyle(.plain)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 7) {
+                        Button {
+                            sortMode = .shuffle
+                            shuffleSeed &+= 1
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "shuffle")
+                                    .font(.caption2)
+                                Text("换一批")
+                                    .font(.caption.weight(.medium))
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(
+                                sortMode == .shuffle ? Color.indigo.opacity(0.16) : ReadingTheme.groupedCanvas,
+                                in: Capsule()
+                            )
+                            .foregroundStyle(sortMode == .shuffle ? Color.indigo : ReadingTheme.ink)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("recommend.shuffle")
 
-                Spacer()
+                        Button {
+                            recommendations.setHideShelfBooks(!recommendations.userState.hideShelfBooks)
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: recommendations.userState.hideShelfBooks ? "checkmark.circle.fill" : "books.vertical")
+                                    .font(.caption2)
+                                Text("隐藏书架")
+                                    .font(.caption.weight(.medium))
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(
+                                recommendations.userState.hideShelfBooks ? Color.green.opacity(0.14) : ReadingTheme.groupedCanvas,
+                                in: Capsule()
+                            )
+                            .foregroundStyle(recommendations.userState.hideShelfBooks ? Color.green : ReadingTheme.ink)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("recommend.filter.hideShelf")
+
+                        Button {
+                            onlyMultiSource.toggle()
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: onlyMultiSource ? "checkmark.circle.fill" : "flame")
+                                    .font(.caption2)
+                                Text("多源力推")
+                                    .font(.caption.weight(.medium))
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(
+                                onlyMultiSource ? Color.orange.opacity(0.16) : ReadingTheme.groupedCanvas,
+                                in: Capsule()
+                            )
+                            .foregroundStyle(onlyMultiSource ? Color.orange : ReadingTheme.ink)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("recommend.filter.multiSource")
+                    }
+                }
 
                 Menu {
-                    ForEach(SortMode.allCases, id: \.self) { mode in
+                    ForEach(RecommendationSortMode.allCases, id: \.self) { mode in
                         Button {
                             sortMode = mode
+                            if mode == .shuffle {
+                                shuffleSeed &+= 1
+                            }
                         } label: {
                             if sortMode == mode {
                                 Label(mode.rawValue, systemImage: "checkmark")
                             } else {
-                                Text(mode.rawValue)
+                                Label(mode.rawValue, systemImage: mode.systemImage)
                             }
                         }
                     }
@@ -526,11 +812,13 @@ struct RecommendationCategoryDetailView: View {
                     .padding(.vertical, 6)
                     .background(ReadingTheme.groupedCanvas, in: Capsule())
                 }
+                .fixedSize(horizontal: true, vertical: false)
+                .accessibilityIdentifier("recommend.sortMenu")
             }
         }
     }
 
-    private func statusChip(title: String, target: StatusFilter, id: String) -> some View {
+    private func statusChip(title: String, target: RecommendationStatusFilter, id: String) -> some View {
         Button {
             statusFilter = target
         } label: {
@@ -571,6 +859,33 @@ struct RecommendationCategoryDetailView: View {
         .background(ReadingTheme.groupedCanvas, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
+    private func emptyFilteredPrompt(result: RecommendationFeedResult) -> some View {
+        VStack(spacing: 12) {
+            ReadingUnavailableView(
+                "没有符合筛选条件的书籍",
+                systemImage: "line.3.horizontal.decrease.circle",
+                description: Text("试试切换「全部」状态、放宽字数/多源条件，或点击「挖下一页」拉取更多新书。")
+            )
+            if let snap = snapshot {
+                Button {
+                    onlyNewBatch = false
+                    recommendations.digNextPage(for: category, sources: sourceLibrary.sources)
+                } label: {
+                    Label("挖掘第 \(snap.currentPage + 1) 页新书", systemImage: "arrow.down.circle.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(ReadingTheme.onAccent)
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 9)
+                        .background(ReadingTheme.accentFill, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .disabled(availableSourcesCount == 0 || recommendations.isUpdating)
+            }
+        }
+        .padding(.vertical, 28)
+        .frame(maxWidth: .infinity)
+    }
+
     private var emptyPrompt: some View {
         VStack(spacing: 14) {
             Image(systemName: category.systemImage)
@@ -607,7 +922,9 @@ struct RecommendationCategoryDetailView: View {
 }
 
 private struct RecommendationBookRow: View {
-    let book: RecommendedBook
+    let item: RecommendationFeedResult.Item
+
+    private var book: RecommendedBook { item.book }
 
     var body: some View {
         HStack(alignment: .top, spacing: 13) {
@@ -615,10 +932,38 @@ private struct RecommendationBookRow: View {
             VStack(alignment: .leading, spacing: 5) {
                 Text(book.name)
                     .font(.body.weight(.medium))
-                    .foregroundStyle(ReadingTheme.ink)
+                    .foregroundStyle(item.isSeen ? ReadingTheme.ink.opacity(0.62) : ReadingTheme.ink)
                     .lineLimit(2)
 
-                HStack(spacing: 6) {
+                HStack(spacing: 5) {
+                    if item.isNewBatch {
+                        Text("新发现")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(Color.teal)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 2)
+                            .background(Color.teal.opacity(0.14), in: Capsule())
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    if let affinityBadge = item.affinity.badgeTitle {
+                        let isAuthor = item.affinity.isSameAuthor
+                        Text(affinityBadge)
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(isAuthor ? Color.purple : Color.indigo)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 2)
+                            .background((isAuthor ? Color.purple : Color.indigo).opacity(0.14), in: Capsule())
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    if item.isSeen {
+                        Text("已浏览")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 2)
+                            .background(ReadingTheme.groupedCanvas, in: Capsule())
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
                     Text(book.author.isEmpty ? "未知作者" : book.author)
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -691,16 +1036,66 @@ private struct RecommendationBookRow: View {
                 .padding(.top, 2)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-
-            Image(systemName: "chevron.right")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.tertiary)
-                .padding(.top, 4)
         }
         .padding(.vertical, 12)
-        .overlay(alignment: .bottom) {
-            Rectangle().fill(ReadingTheme.separator).frame(height: 0.5)
-                .padding(.leading, 67)
+        .contentShape(Rectangle())
+    }
+}
+
+private struct DismissedBooksManagementSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var recommendations: RecommendationViewModel
+
+    var body: some View {
+        ReadingNavigationStack {
+            Group {
+                if recommendations.userState.dismissedBooks.isEmpty {
+                    ReadingUnavailableView(
+                        "暂无已屏蔽的书籍",
+                        systemImage: "eye",
+                        description: Text("在分类推荐列表点击书籍右侧屏蔽图标或长按「不感兴趣」后，会集中显示在这里，随时可恢复。")
+                    )
+                } else {
+                    List {
+                        Section {
+                            ForEach(recommendations.userState.dismissedBooks) { record in
+                                HStack(spacing: 12) {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(record.name)
+                                            .font(.subheadline.weight(.medium))
+                                        Text(record.author.isEmpty ? "未知作者" : record.author)
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    Button("恢复") {
+                                        recommendations.restoreDismissedBook(id: record.id)
+                                    }
+                                    .font(.caption.weight(.semibold))
+                                    .buttonStyle(.bordered)
+                                }
+                            }
+                        } header: {
+                            Text("已屏蔽 \(recommendations.userState.dismissedBooks.count) 本（跨所有大类与刷新永久隐藏）")
+                        }
+                    }
+                    .listStyle(.insetGrouped)
+                }
+            }
+            .navigationTitle("已屏蔽书籍")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    if !recommendations.userState.dismissedBooks.isEmpty {
+                        Button("全部恢复") {
+                            recommendations.clearAllDismissedBooks()
+                        }
+                    }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
+                }
+            }
         }
     }
 }

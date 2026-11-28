@@ -264,6 +264,33 @@ final class LiveReadingFlowUITests: XCTestCase {
             Thread.sleep(forTimeInterval: 0.8)
             attach("06c-recommend-serializing-filter")
 
+            // Return to 全部, verify zero-network shuffle, 1-tap dismiss + undo, and deep page-2 mining
+            app.buttons["recommend.filter.all"].tap()
+            Thread.sleep(forTimeInterval: 0.5)
+            XCTAssertTrue(app.buttons["recommend.shuffle"].waitForExistence(timeout: 5))
+            XCTAssertTrue(app.buttons["recommend.filter.hideShelf"].exists)
+            XCTAssertTrue(app.buttons["recommend.digNextPage"].exists)
+
+            app.buttons["recommend.shuffle"].tap()
+            Thread.sleep(forTimeInterval: 0.8)
+            attach("06d-recommend-shuffled")
+
+            let dismissBtn = app.buttons["recommend.dismiss.0"]
+            if dismissBtn.waitForExistence(timeout: 5) {
+                dismissBtn.tap()
+                XCTAssertTrue(app.buttons["recommend.undoDismiss"].waitForExistence(timeout: 5), "Expected undo banner after dismissing book")
+                Thread.sleep(forTimeInterval: 0.5)
+                attach("06e-recommend-dismissed-undo")
+                app.buttons["recommend.undoDismiss"].tap()
+                Thread.sleep(forTimeInterval: 0.5)
+            }
+
+            app.buttons["recommend.digNextPage"].tap()
+            let page2Badge = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "已挖第 2 页")).firstMatch
+            XCTAssertTrue(page2Badge.waitForExistence(timeout: 90), "Expected page 2 mined indicator after tapping digNextPage")
+            Thread.sleep(forTimeInterval: 1.0)
+            attach("06f-recommend-page2-mined")
+
             // Go back to 发现 and switch to 按书源 to verify original source-browse list stays intact
             if app.navigationBars["武侠仙侠"].exists {
                 app.navigationBars["武侠仙侠"].buttons.element(boundBy: 0).tap()
