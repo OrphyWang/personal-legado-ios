@@ -86,15 +86,17 @@ final class RecommendationViewModel: ObservableObject {
 
         let aggregator = self.aggregator
         let store = self.store
-        updateTask = Task { [weak self] in
-            let snapshot = await aggregator.fetchCategory(category, sources: sources) { progress in
-                Task { @MainActor [weak self] in
-                    guard let self, self.activeCategoryID == category.id else { return }
-                    self.progressCompleted = progress.completedSources
-                    self.progressTotal = progress.totalSources
-                    self.progressSucceeded = progress.succeededSources
-                }
+        let reportProgress: @Sendable (RecommendationProgress) -> Void = { [weak self] progress in
+            guard let model = self else { return }
+            Task { @MainActor in
+                guard model.activeCategoryID == category.id else { return }
+                model.progressCompleted = progress.completedSources
+                model.progressTotal = progress.totalSources
+                model.progressSucceeded = progress.succeededSources
             }
+        }
+        updateTask = Task { [weak self] in
+            let snapshot = await aggregator.fetchCategory(category, sources: sources, onProgress: reportProgress)
             guard let self else { return }
             defer {
                 if self.activeCategoryID == category.id {
@@ -150,14 +152,17 @@ final class RecommendationViewModel: ObservableObject {
                 self.progressTotal = self.sourceCount(for: category, in: sources)
                 self.progressSucceeded = 0
 
-                let snapshot = await aggregator.fetchCategory(category, sources: sources) { progress in
-                    Task { @MainActor [weak self] in
-                        guard let self, self.activeCategoryID == category.id else { return }
-                        self.progressCompleted = progress.completedSources
-                        self.progressTotal = progress.totalSources
-                        self.progressSucceeded = progress.succeededSources
+                let categoryID = category.id
+                let reportProgress: @Sendable (RecommendationProgress) -> Void = { [weak self] progress in
+                    guard let model = self else { return }
+                    Task { @MainActor in
+                        guard model.activeCategoryID == categoryID else { return }
+                        model.progressCompleted = progress.completedSources
+                        model.progressTotal = progress.totalSources
+                        model.progressSucceeded = progress.succeededSources
                     }
                 }
+                let snapshot = await aggregator.fetchCategory(category, sources: sources, onProgress: reportProgress)
                 if Task.isCancelled { break }
                 if !snapshot.books.isEmpty, let newIndex = try? store.saveSnapshot(snapshot) {
                     self.snapshots[category.id] = snapshot
