@@ -1810,50 +1810,65 @@ private final class AsyncSlotLimiter: @unchecked Sendable {
 
     private func acquire() async throws {
         try Task.checkCancellation()
-        lock.lock()
-        if active < limit {
-            active += 1
-            lock.unlock()
+        if tryAcquireImmediately() {
             return
         }
-        lock.unlock()
 
         let id = UUID()
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                lock.lock()
-                if Task.isCancelled {
-                    lock.unlock()
-                    continuation.resume(throwing: CancellationError())
-                    return
-                }
-                if active < limit {
-                    active += 1
-                    lock.unlock()
-                    continuation.resume()
-                    return
-                }
-                waiters.append((id, continuation))
-                lock.unlock()
+                enqueueOrAcquire(id: id, continuation: continuation)
             }
         } onCancel: {
-            lock.lock()
-            let removed = waiters.firstIndex(where: { $0.id == id }).map { waiters.remove(at: $0) }
-            lock.unlock()
-            removed?.continuation.resume(throwing: CancellationError())
+            cancelWaiter(id: id)
         }
     }
 
-    private func release() {
-        lock.lock()
-        if !waiters.isEmpty {
-            let next = waiters.removeFirst()
-            lock.unlock()
-            next.continuation.resume()
-            return
+    private func tryAcquireImmediately() -> Bool {
+        lock.withLock {
+            guard active < limit else { return false }
+            active += 1
+            return true
         }
-        active = max(active - 1, 0)
-        lock.unlock()
+    }
+
+    private func enqueueOrAcquire(id: UUID, continuation: CheckedContinuation<Void, Error>) {
+        enum Action { case cancel, grant, queued }
+        let action: Action = lock.withLock {
+            if Task.isCancelled { return .cancel }
+            if active < limit {
+                active += 1
+                return .grant
+            }
+            waiters.append((id, continuation))
+            return .queued
+        }
+        switch action {
+        case .cancel:
+            continuation.resume(throwing: CancellationError())
+        case .grant:
+            continuation.resume()
+        case .queued:
+            break
+        }
+    }
+
+    private func cancelWaiter(id: UUID) {
+        let removed: CheckedContinuation<Void, Error>? = lock.withLock {
+            waiters.firstIndex(where: { $0.id == id }).map { waiters.remove(at: $0).continuation }
+        }
+        removed?.resume(throwing: CancellationError())
+    }
+
+    private func release() {
+        let next: CheckedContinuation<Void, Error>? = lock.withLock {
+            if !waiters.isEmpty {
+                return waiters.removeFirst().continuation
+            }
+            active = max(active - 1, 0)
+            return nil
+        }
+        next?.resume()
     }
 }
 
@@ -1868,17 +1883,19 @@ private final class HostConcurrencyLimiter: @unchecked Sendable {
 
     func withPermit<T: Sendable>(for urlString: String, _ operation: @Sendable () async throws -> T) async throws -> T {
         let host = URL(string: urlString)?.host?.lowercased() ?? urlString
-        let limiter: AsyncSlotLimiter
-        lock.lock()
-        if let existing = limitersByHost[host] {
-            limiter = existing
-        } else {
+        let limiter = limiterForHost(host)
+        return try await limiter.withPermit(operation)
+    }
+
+    private func limiterForHost(_ host: String) -> AsyncSlotLimiter {
+        lock.withLock {
+            if let existing = limitersByHost[host] {
+                return existing
+            }
             let created = AsyncSlotLimiter(limit: maxPerHost)
             limitersByHost[host] = created
-            limiter = created
+            return created
         }
-        lock.unlock()
-        return try await limiter.withPermit(operation)
     }
 }
 
