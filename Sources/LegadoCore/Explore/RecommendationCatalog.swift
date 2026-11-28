@@ -1,4 +1,5 @@
 import Foundation
+import SwiftSoup
 
 public enum RecommendationSection: String, CaseIterable, Identifiable, Codable, Sendable {
     case rankings = "rankings"
@@ -190,6 +191,7 @@ public struct RecommendedBook: Identifiable, Codable, Equatable, Sendable {
     public var latestChapterTitle: String?
     public var wordCount: String?
     public var serialStatus: RecommendationBookStatus
+    public var isJinjiangRanked: Bool
     public var primaryOrigin: RecommendationOrigin
     public var candidateOrigins: [RecommendationOrigin]
     public var sourceOrder: Int
@@ -204,6 +206,7 @@ public struct RecommendedBook: Identifiable, Codable, Equatable, Sendable {
         latestChapterTitle: String? = nil,
         wordCount: String? = nil,
         serialStatus: RecommendationBookStatus = .unknown,
+        isJinjiangRanked: Bool = false,
         primaryOrigin: RecommendationOrigin,
         candidateOrigins: [RecommendationOrigin],
         sourceOrder: Int = 0
@@ -217,13 +220,14 @@ public struct RecommendedBook: Identifiable, Codable, Equatable, Sendable {
         self.latestChapterTitle = latestChapterTitle
         self.wordCount = wordCount
         self.serialStatus = serialStatus
+        self.isJinjiangRanked = isJinjiangRanked
         self.primaryOrigin = primaryOrigin
         self.candidateOrigins = candidateOrigins
         self.sourceOrder = sourceOrder
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, author, coverURL, intro, kind, latestChapterTitle, wordCount, serialStatus
+        case id, name, author, coverURL, intro, kind, latestChapterTitle, wordCount, serialStatus, isJinjiangRanked
         case primaryOrigin, candidateOrigins, sourceOrder
     }
 
@@ -238,6 +242,7 @@ public struct RecommendedBook: Identifiable, Codable, Equatable, Sendable {
         latestChapterTitle = try c.decodeIfPresent(String.self, forKey: .latestChapterTitle)
         wordCount = try c.decodeIfPresent(String.self, forKey: .wordCount)
         serialStatus = try c.decodeIfPresent(RecommendationBookStatus.self, forKey: .serialStatus) ?? .unknown
+        isJinjiangRanked = try c.decodeIfPresent(Bool.self, forKey: .isJinjiangRanked) ?? false
         primaryOrigin = try c.decode(RecommendationOrigin.self, forKey: .primaryOrigin)
         candidateOrigins = try c.decode([RecommendationOrigin].self, forKey: .candidateOrigins)
         sourceOrder = try c.decodeIfPresent(Int.self, forKey: .sourceOrder) ?? 0
@@ -772,19 +777,329 @@ public struct RecommendationProgress: Sendable, Equatable {
     }
 }
 
+public struct JinjiangRankingProvider: Sendable {
+    public static let virtualSourceURL = "jinjiang://ranking"
+    public static let virtualSourceName = "晋江文学城"
+
+    private let transport: any HTTPTransport
+    private let timeout: TimeInterval
+
+    public init(
+        transport: any HTTPTransport = URLSessionHTTPTransport.shared,
+        timeout: TimeInterval = 8.0
+    ) {
+        self.transport = transport
+        self.timeout = timeout
+    }
+
+    public static func supports(_ category: RecommendationCategory) -> Bool {
+        category.section == .femaleAndRomance
+    }
+
+    public static func virtualSource() -> BookSource {
+        var source = BookSource(bookSourceUrl: virtualSourceURL, bookSourceName: virtualSourceName)
+        source.customOrder = Int.max - 1
+        source.bookSourceType = 0
+        return source
+    }
+
+    public func fetch(category: RecommendationCategory, page: Int = 1) async -> [SearchBook] {
+        guard Self.supports(category) else { return [] }
+        let targetPage = max(page, 1)
+        let urls = Self.endpointSpecs(for: category, page: targetPage)
+        guard !urls.isEmpty else { return [] }
+
+        var collected: [SearchBook] = []
+        await withTaskGroup(of: [SearchBook].self) { group in
+            for spec in urls {
+                group.addTask {
+                    await fetchSpec(spec)
+                }
+            }
+            for await batch in group {
+                collected.append(contentsOf: batch)
+            }
+        }
+        return collected
+    }
+
+    private struct EndpointSpec: Sendable {
+        let urlString: String
+        let kindTitle: String
+        let isAppChannelJSON: Bool
+    }
+
+    private static func endpointSpecs(for category: RecommendationCategory, page: Int) -> [EndpointSpec] {
+        switch category.id {
+        case RecommendationCategory.ancientRomance.id:
+            var list = [
+                EndpointSpec(
+                    urlString: "https://www.jjwxc.net/bookbase.php?fw=0&ycx=1&xx=1&sd=2&sortType=0&page=\(page)",
+                    kindTitle: "晋江古言",
+                    isAppChannelJSON: false
+                ),
+                EndpointSpec(
+                    urlString: "https://www.jjwxc.net/bookbase.php?fw=0&ycx=1&xx=1&sd=4&sortType=0&page=\(page)",
+                    kindTitle: "晋江架空古言",
+                    isAppChannelJSON: false
+                )
+            ]
+            if page == 1 {
+                list.append(EndpointSpec(
+                    urlString: "https://www.jjwxc.net/bookbase.php?fw=0&ycx=1&xx=1&sd=2&sortType=1&page=1",
+                    kindTitle: "晋江古言新更",
+                    isAppChannelJSON: false
+                ))
+            }
+            return list
+        case RecommendationCategory.modernRomance.id:
+            var list = [
+                EndpointSpec(
+                    urlString: "https://www.jjwxc.net/bookbase.php?fw=0&ycx=1&xx=1&sd=1&sortType=0&page=\(page)",
+                    kindTitle: "晋江现言",
+                    isAppChannelJSON: false
+                ),
+                EndpointSpec(
+                    urlString: "https://www.jjwxc.net/bookbase.php?fw=0&ycx=1&xx=1&sd=1&sortType=1&page=\(page)",
+                    kindTitle: "晋江现言新更",
+                    isAppChannelJSON: false
+                )
+            ]
+            if page == 1 {
+                list.append(EndpointSpec(
+                    urlString: "https://app-cdn.jjwxc.net/bookstore/getFullPageV1?channel=yq&version=3",
+                    kindTitle: "晋江言情金榜",
+                    isAppChannelJSON: true
+                ))
+            }
+            return list
+        case RecommendationCategory.danmei.id:
+            return [
+                EndpointSpec(
+                    urlString: "https://www.jjwxc.net/bookbase.php?fw=0&ycx=1&xx=2&sd=0&sortType=0&page=\(page)",
+                    kindTitle: "晋江纯爱总榜",
+                    isAppChannelJSON: false
+                ),
+                EndpointSpec(
+                    urlString: "https://www.jjwxc.net/bookbase.php?fw=0&ycx=1&xx=2&sd=0&sortType=1&page=\(page)",
+                    kindTitle: "晋江纯爱新更",
+                    isAppChannelJSON: false
+                )
+            ]
+        case RecommendationCategory.youthRomance.id:
+            return [
+                EndpointSpec(
+                    urlString: "https://www.jjwxc.net/bookbase.php?fw=0&ycx=1&xx=1&sd=5&sortType=0&page=\(page)",
+                    kindTitle: "晋江幻想言情",
+                    isAppChannelJSON: false
+                ),
+                EndpointSpec(
+                    urlString: "https://www.jjwxc.net/bookbase.php?fw=0&ycx=1&xx=1&sd=5&sortType=1&page=\(page)",
+                    kindTitle: "晋江幻言新更",
+                    isAppChannelJSON: false
+                )
+            ]
+        case RecommendationCategory.baihe.id:
+            var list = [
+                EndpointSpec(
+                    urlString: "https://www.jjwxc.net/bookbase.php?fw=0&ycx=1&xx=3&sd=0&sortType=0&page=\(page)",
+                    kindTitle: "晋江百合总榜",
+                    isAppChannelJSON: false
+                )
+            ]
+            if page == 1 {
+                list.append(EndpointSpec(
+                    urlString: "https://app-cdn.jjwxc.net/bookstore/getFullPageV1?channel=bh&version=3",
+                    kindTitle: "晋江百合金榜",
+                    isAppChannelJSON: true
+                ))
+            }
+            return list
+        default:
+            return []
+        }
+    }
+
+    private func fetchSpec(_ spec: EndpointSpec) async -> [SearchBook] {
+        guard let url = URL(string: spec.urlString) else { return [] }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = timeout
+        request.setValue(
+            "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1",
+            forHTTPHeaderField: "User-Agent"
+        )
+        request.setValue("zh-CN,zh;q=0.9", forHTTPHeaderField: "Accept-Language")
+        do {
+            let response = try await transport.data(for: request)
+            guard (200...299).contains(response.statusCode), !response.data.isEmpty else { return [] }
+            if spec.isAppChannelJSON {
+                return Self.parseAppChannelJSON(response.data, kindTitle: spec.kindTitle)
+            }
+            let html = Self.decodeJinjiangHTML(response)
+            return Self.parseBookbaseHTML(html, kindTitle: spec.kindTitle)
+        } catch {
+            return []
+        }
+    }
+
+    private static func decodeJinjiangHTML(_ response: HTTPResponse) -> String {
+        let decoded = response.decodedText
+        if decoded.contains("cytable") || decoded.contains("onebook.php") {
+            return decoded
+        }
+        let gb18030Raw = CFStringConvertEncodingToNSStringEncoding(
+            CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)
+        )
+        let gb18030 = String.Encoding(rawValue: gb18030Raw)
+        if let text = String(data: response.data, encoding: gb18030), !text.isEmpty {
+            return text
+        }
+        return decoded
+    }
+
+    public static func parseBookbaseHTML(_ html: String, kindTitle: String) -> [SearchBook] {
+        guard let doc = try? SwiftSoup.parse(html),
+              let rows = try? doc.select("table.cytable tr") else { return [] }
+        var books: [SearchBook] = []
+        books.reserveCapacity(rows.size())
+
+        for row in rows.array() {
+            guard let cells = try? row.select("td"), cells.size() >= 5 else { continue }
+            let author = ((try? cells.get(0).text()) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let titleCell = cells.get(1)
+            let link = try? titleCell.select("a").first()
+            let rawName = ((try? link?.text()) ?? (try? titleCell.text()) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !rawName.isEmpty else { continue }
+            let href = ((try? link?.attr("href")) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let bookURL: String
+            if href.hasPrefix("http://") || href.hasPrefix("https://") {
+                bookURL = href
+            } else if !href.isEmpty {
+                let slash = href.hasPrefix("/") ? "" : "/"
+                bookURL = "https://www.jjwxc.net\(slash)\(href)"
+            } else {
+                bookURL = "\(virtualSourceURL)/\(rawName)"
+            }
+
+            let tooltip = ((try? link?.attr("title")) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let typeText = ((try? cells.get(2).text()) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let progressText = ((try? cells.get(3).text()) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let wordCountText = ((try? cells.get(4).text()) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+
+            var introText: String?
+            var tagsText: String?
+            if !tooltip.isEmpty {
+                let normalizedTooltip = tooltip
+                    .replacingOccurrences(of: "&#10;", with: "\n")
+                    .replacingOccurrences(of: "\r\n", with: "\n")
+                for line in normalizedTooltip.split(separator: "\n") {
+                    let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if trimmed.hasPrefix("简介：") || trimmed.hasPrefix("简介:") {
+                        let body = String(trimmed.dropFirst(3)).trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !body.isEmpty { introText = body }
+                    } else if trimmed.hasPrefix("标签：") || trimmed.hasPrefix("标签:") {
+                        let tags = String(trimmed.dropFirst(3)).trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !tags.isEmpty { tagsText = tags }
+                    }
+                }
+                if introText == nil {
+                    introText = normalizedTooltip
+                }
+            }
+
+            let compactType = typeText
+                .replacingOccurrences(of: "原创-", with: "")
+                .replacingOccurrences(of: "-", with: ",")
+            var kindParts: [String] = []
+            if !compactType.isEmpty { kindParts.append(compactType) }
+            if !progressText.isEmpty { kindParts.append(progressText) }
+            if let tagsText, !tagsText.isEmpty {
+                let topTags = tagsText.split(whereSeparator: \.isWhitespace).prefix(3).joined(separator: ",")
+                if !topTags.isEmpty { kindParts.append(topTags) }
+            }
+
+            var book = SearchBook(
+                bookURL: bookURL,
+                origin: virtualSourceURL,
+                originName: virtualSourceName,
+                type: 0,
+                name: rawName,
+                author: author
+            )
+            book.kind = kindParts.isEmpty ? kindTitle : kindParts.joined(separator: ",")
+            book.wordCount = wordCountText.isEmpty ? nil : wordCountText
+            book.intro = introText
+            book.originOrder = Int.max - 1
+            books.append(book)
+        }
+        return books
+    }
+
+    public static func parseAppChannelJSON(_ data: Data, kindTitle: String) -> [SearchBook] {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let blocks = root["data"] as? [[String: Any]] else { return [] }
+        var books: [SearchBook] = []
+        var seenIDs = Set<String>()
+
+        for block in blocks {
+            let channelName = (block["channelName"] as? String) ?? kindTitle
+            guard let items = block["data"] as? [[String: Any]] else { continue }
+            for item in items {
+                let novelID = String(describing: item["novelId"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let name = ((item["novelName"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !novelID.isEmpty, novelID != "<null>", !name.isEmpty, seenIDs.insert(novelID).inserted else { continue }
+                let author = ((item["authorName"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let intro = ((item["novelIntroShort"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let cover = ((item["cover"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let step = String(describing: item["novelStep"] ?? "")
+                let statusStr = step == "2" ? "完结" : (step == "1" ? "连载" : "")
+                let wordCount = (item["novelSizeformat"] as? String)
+                    ?? (item["novelSize"] as? String)
+                    ?? (item["novelSize"] as? NSNumber)?.stringValue
+                let novelClass = ((item["novelClass"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+
+                var kindParts: [String] = []
+                if !novelClass.isEmpty { kindParts.append(novelClass) }
+                if !statusStr.isEmpty { kindParts.append(statusStr) }
+                if !channelName.isEmpty { kindParts.append(channelName) }
+
+                var book = SearchBook(
+                    bookURL: "https://www.jjwxc.net/onebook.php?novelid=\(novelID)",
+                    origin: virtualSourceURL,
+                    originName: virtualSourceName,
+                    type: 0,
+                    name: name,
+                    author: author
+                )
+                book.coverURL = cover.hasPrefix("http") ? cover : nil
+                book.intro = intro.isEmpty ? nil : intro
+                book.wordCount = wordCount
+                book.kind = kindParts.joined(separator: ",")
+                book.originOrder = Int.max - 1
+                books.append(book)
+            }
+        }
+        return books
+    }
+}
+
 public struct RecommendationAggregator: Sendable {
     private let exploreService: BookExploreService
+    private let jinjiangProvider: JinjiangRankingProvider?
     private let maxConcurrent: Int
     private let perSourceTimeout: TimeInterval
     private let hardDeadline: TimeInterval
 
     public init(
         exploreService: BookExploreService = .init(),
+        jinjiangProvider: JinjiangRankingProvider? = nil,
         maxConcurrent: Int = 48,
         perSourceTimeout: TimeInterval = 5.0,
         hardDeadline: TimeInterval = 7.0
     ) {
         self.exploreService = exploreService
+        self.jinjiangProvider = jinjiangProvider
         self.maxConcurrent = max(maxConcurrent, 1)
         self.perSourceTimeout = perSourceTimeout
         self.hardDeadline = hardDeadline
@@ -805,7 +1120,8 @@ public struct RecommendationAggregator: Sendable {
         } else {
             entries = allEntries
         }
-        let total = entries.count
+        let usesJinjiang = jinjiangProvider != nil && JinjiangRankingProvider.supports(category)
+        let total = entries.count + (usesJinjiang ? 1 : 0)
         guard total > 0 else {
             return RecommendationCategorySnapshot(
                 categoryID: category.id,
@@ -817,7 +1133,7 @@ public struct RecommendationAggregator: Sendable {
             )
         }
 
-        let concurrency = min(maxConcurrent, total)
+        let concurrency = min(maxConcurrent, max(entries.count, 1))
         var completed = 0
         var succeeded = 0
         var collected: [(entry: RecommendationSourceEntry, books: [SearchBook])] = []
@@ -825,6 +1141,18 @@ public struct RecommendationAggregator: Sendable {
 
         await withTaskGroup(of: (RecommendationSourceEntry, [SearchBook]).self) { group in
             var nextIndex = 0
+
+            if let jj = jinjiangProvider, JinjiangRankingProvider.supports(category) {
+                let jjEntry = RecommendationSourceEntry(
+                    source: JinjiangRankingProvider.virtualSource(),
+                    kind: ExploreKind(title: "晋江\(category.title)", url: JinjiangRankingProvider.virtualSourceURL),
+                    specificity: 3
+                )
+                group.addTask {
+                    let books = await jj.fetch(category: category, page: targetPage)
+                    return (jjEntry, books)
+                }
+            }
 
             func enqueueNext() {
                 guard !Task.isCancelled, nextIndex < entries.count else { return }
@@ -912,6 +1240,7 @@ public struct RecommendationAggregator: Sendable {
             var wordCountEstimate: Double
             var completedVotes: Int
             var serializingVotes: Int
+            var isJinjiangRanked: Bool
             var primaryOrigin: RecommendationOrigin
             var originsBySource: [String: RecommendationOrigin]
             var bestOrder: Int
@@ -928,7 +1257,8 @@ public struct RecommendationAggregator: Sendable {
         for (entry, rawBooks) in collected {
             let sourceURL = entry.source.bookSourceUrl
             let sourceName = entry.source.bookSourceName
-            let order = entry.source.customOrder
+            let isJinjiang = sourceURL == JinjiangRankingProvider.virtualSourceURL
+            let order = isJinjiang ? (Int.max - 1) : entry.source.customOrder
 
             for book in rawBooks {
                 let cleanName = cleanDisplayTitle(book.name)
@@ -968,6 +1298,7 @@ public struct RecommendationAggregator: Sendable {
                 let serVote = parsedStatus == .serializing ? 1 : 0
 
                 if var existing = buckets[key] {
+                    if isJinjiang { existing.isJinjiangRanked = true }
                     let isNewSource = existing.originsBySource[sourceURL] == nil
                     if isNewSource {
                         existing.originsBySource[sourceURL] = origin
@@ -990,7 +1321,8 @@ public struct RecommendationAggregator: Sendable {
                         existing.wordCount = wc.display
                         existing.wordCountEstimate = wc.estimate
                     }
-                    if order < existing.bestOrder {
+                    let existingIsVirtual = existing.primaryOrigin.sourceURL == JinjiangRankingProvider.virtualSourceURL
+                    if !isJinjiang && (existingIsVirtual || order < existing.bestOrder) {
                         existing.bestOrder = order
                         existing.primaryOrigin = origin
                     }
@@ -1010,6 +1342,7 @@ public struct RecommendationAggregator: Sendable {
                         wordCountEstimate: parsedWordCount?.estimate ?? 0,
                         completedVotes: compVote,
                         serializingVotes: serVote,
+                        isJinjiangRanked: isJinjiang,
                         primaryOrigin: origin,
                         originsBySource: [sourceURL: origin],
                         bestOrder: order
@@ -1031,8 +1364,14 @@ public struct RecommendationAggregator: Sendable {
                   let candidates = authoredKeysByName[orphan.normalizedName],
                   candidates.count == 1,
                   var target = buckets[candidates[0]] else { continue }
+            if orphan.isJinjiangRanked { target.isJinjiangRanked = true }
             for (srcURL, origin) in orphan.originsBySource where target.originsBySource[srcURL] == nil {
                 target.originsBySource[srcURL] = origin
+            }
+            if target.primaryOrigin.sourceURL == JinjiangRankingProvider.virtualSourceURL,
+               orphan.primaryOrigin.sourceURL != JinjiangRankingProvider.virtualSourceURL {
+                target.primaryOrigin = orphan.primaryOrigin
+                target.bestOrder = orphan.bestOrder
             }
             target.completedVotes += orphan.completedVotes
             target.serializingVotes += orphan.serializingVotes
@@ -1055,6 +1394,9 @@ public struct RecommendationAggregator: Sendable {
             origins.sort { lhs, rhs in
                 if lhs.sourceURL == bucket.primaryOrigin.sourceURL { return true }
                 if rhs.sourceURL == bucket.primaryOrigin.sourceURL { return false }
+                let lVirt = lhs.sourceURL == JinjiangRankingProvider.virtualSourceURL
+                let rVirt = rhs.sourceURL == JinjiangRankingProvider.virtualSourceURL
+                if lVirt != rVirt { return !lVirt }
                 return lhs.sourceName.localizedStandardCompare(rhs.sourceName) == .orderedAscending
             }
             return RecommendedBook(
@@ -1067,6 +1409,7 @@ public struct RecommendationAggregator: Sendable {
                 latestChapterTitle: bucket.latestChapterTitle,
                 wordCount: bucket.wordCount,
                 serialStatus: bucket.resolvedStatus,
+                isJinjiangRanked: bucket.isJinjiangRanked,
                 primaryOrigin: bucket.primaryOrigin,
                 candidateOrigins: origins,
                 sourceOrder: bucket.bestOrder
@@ -1305,6 +1648,7 @@ public struct RecommendationAggregator: Sendable {
             }
 
             if var current = booksByID[targetID] {
+                if item.isJinjiangRanked { current.isJinjiangRanked = true }
                 var originsByURL = Dictionary(
                     current.candidateOrigins.map { ($0.sourceURL, $0) },
                     uniquingKeysWith: { first, _ in first }
@@ -1312,7 +1656,9 @@ public struct RecommendationAggregator: Sendable {
                 for origin in item.candidateOrigins where originsByURL[origin.sourceURL] == nil {
                     originsByURL[origin.sourceURL] = origin
                 }
-                if item.sourceOrder < current.sourceOrder {
+                let currentIsVirtual = current.primaryOrigin.sourceURL == JinjiangRankingProvider.virtualSourceURL
+                let incomingIsVirtual = item.primaryOrigin.sourceURL == JinjiangRankingProvider.virtualSourceURL
+                if !incomingIsVirtual && (currentIsVirtual || item.sourceOrder < current.sourceOrder) {
                     current.sourceOrder = item.sourceOrder
                     current.primaryOrigin = item.primaryOrigin
                 }
@@ -1320,6 +1666,9 @@ public struct RecommendationAggregator: Sendable {
                 mergedOrigins.sort { lhs, rhs in
                     if lhs.sourceURL == current.primaryOrigin.sourceURL { return true }
                     if rhs.sourceURL == current.primaryOrigin.sourceURL { return false }
+                    let lVirt = lhs.sourceURL == JinjiangRankingProvider.virtualSourceURL
+                    let rVirt = rhs.sourceURL == JinjiangRankingProvider.virtualSourceURL
+                    if lVirt != rVirt { return !lVirt }
                     return lhs.sourceName.localizedStandardCompare(rhs.sourceName) == .orderedAscending
                 }
                 current.candidateOrigins = mergedOrigins
@@ -1413,23 +1762,89 @@ public struct DismissedBookRecord: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
+public struct ResolvedBookOrigin: Codable, Equatable, Sendable {
+    public var sourceURL: String
+    public var sourceName: String
+    public var bookURL: String
+    public var tocURL: String
+    public var updatedAt: Date
+
+    public init(
+        sourceURL: String,
+        sourceName: String,
+        bookURL: String,
+        tocURL: String = "",
+        updatedAt: Date = Date()
+    ) {
+        self.sourceURL = sourceURL
+        self.sourceName = sourceName
+        self.bookURL = bookURL
+        self.tocURL = tocURL
+        self.updatedAt = updatedAt
+    }
+}
+
+public struct SourceHealthRecord: Codable, Equatable, Sendable {
+    public var successes: Int
+    public var failures: Int
+    public var lastSucceededAt: Date?
+    public var lastFailedAt: Date?
+
+    public init(
+        successes: Int = 0,
+        failures: Int = 0,
+        lastSucceededAt: Date? = nil,
+        lastFailedAt: Date? = nil
+    ) {
+        self.successes = successes
+        self.failures = failures
+        self.lastSucceededAt = lastSucceededAt
+        self.lastFailedAt = lastFailedAt
+    }
+
+    public func priorityScore(now: Date = Date()) -> Int {
+        let recentlyFailed: Bool
+        if let lastFailedAt {
+            recentlyFailed = now.timeIntervalSince(lastFailedAt) < 24 * 3600
+        } else {
+            recentlyFailed = false
+        }
+        if recentlyFailed && failures > successes {
+            return -50 - min((failures - successes) * 10, 100)
+        }
+        if successes > failures {
+            return 20 + min((successes - failures) * 5, 50)
+        }
+        if failures > successes {
+            return -15
+        }
+        return 0
+    }
+}
+
 public struct RecommendationUserState: Codable, Equatable, Sendable {
     public var dismissedBooks: [DismissedBookRecord]
     public var seenBookIDs: Set<String>
     public var hideShelfBooks: Bool
+    public var resolvedOrigins: [String: ResolvedBookOrigin]
+    public var sourceHealth: [String: SourceHealthRecord]
 
     public init(
         dismissedBooks: [DismissedBookRecord] = [],
         seenBookIDs: Set<String> = [],
-        hideShelfBooks: Bool = true
+        hideShelfBooks: Bool = true,
+        resolvedOrigins: [String: ResolvedBookOrigin] = [:],
+        sourceHealth: [String: SourceHealthRecord] = [:]
     ) {
         self.dismissedBooks = dismissedBooks
         self.seenBookIDs = seenBookIDs
         self.hideShelfBooks = hideShelfBooks
+        self.resolvedOrigins = resolvedOrigins
+        self.sourceHealth = sourceHealth
     }
 
     private enum CodingKeys: String, CodingKey {
-        case dismissedBooks, seenBookIDs, hideShelfBooks
+        case dismissedBooks, seenBookIDs, hideShelfBooks, resolvedOrigins, sourceHealth
     }
 
     public init(from decoder: Decoder) throws {
@@ -1437,6 +1852,8 @@ public struct RecommendationUserState: Codable, Equatable, Sendable {
         dismissedBooks = try c.decodeIfPresent([DismissedBookRecord].self, forKey: .dismissedBooks) ?? []
         seenBookIDs = try c.decodeIfPresent(Set<String>.self, forKey: .seenBookIDs) ?? []
         hideShelfBooks = try c.decodeIfPresent(Bool.self, forKey: .hideShelfBooks) ?? true
+        resolvedOrigins = try c.decodeIfPresent([String: ResolvedBookOrigin].self, forKey: .resolvedOrigins) ?? [:]
+        sourceHealth = try c.decodeIfPresent([String: SourceHealthRecord].self, forKey: .sourceHealth) ?? [:]
     }
 
     public func dismissedTitleMap() -> [String: Set<String>] {
@@ -1667,6 +2084,7 @@ public struct RecommendationFeedResult: Equatable, Sendable {
     public let serializingCount: Int
     public let completedCount: Int
     public let newBatchCount: Int
+    public let jinjiangCount: Int
     public let hiddenShelfCount: Int
     public let hiddenDismissedCount: Int
 }
@@ -1681,6 +2099,7 @@ public enum RecommendationFeedEngine {
         wordCountFilter: RecommendationWordCountFilter = .all,
         onlyMultiSource: Bool = false,
         onlyNewBatch: Bool = false,
+        onlyJinjiang: Bool = false,
         query: String = "",
         sortMode: RecommendationSortMode = .hot,
         shuffleSeed: UInt64 = 1
@@ -1712,6 +2131,7 @@ public enum RecommendationFeedEngine {
         let serializingCount = visiblePool.filter { $0.book.serialStatus == .serializing }.count
         let completedCount = visiblePool.filter { $0.book.serialStatus == .completed }.count
         let newBatchCount = visiblePool.filter(\.isNewBatch).count
+        let jinjiangCount = visiblePool.filter(\.book.isJinjiangRanked).count
 
         var filtered = visiblePool
         switch statusFilter {
@@ -1734,6 +2154,10 @@ public enum RecommendationFeedEngine {
 
         if onlyNewBatch {
             filtered = filtered.filter(\.isNewBatch)
+        }
+
+        if onlyJinjiang {
+            filtered = filtered.filter(\.book.isJinjiangRanked)
         }
 
         let trimmedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1806,6 +2230,7 @@ public enum RecommendationFeedEngine {
             serializingCount: serializingCount,
             completedCount: completedCount,
             newBatchCount: newBatchCount,
+            jinjiangCount: jinjiangCount,
             hiddenShelfCount: hiddenShelf,
             hiddenDismissedCount: hiddenDismissed
         )

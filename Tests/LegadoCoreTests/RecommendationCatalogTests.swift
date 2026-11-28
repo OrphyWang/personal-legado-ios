@@ -322,6 +322,81 @@ struct RecommendationCatalogTests {
         #expect(aggregated[0].author == "羊羊不咩")
         #expect(aggregated[0].recommendCount == 2)
     }
+
+    @Test func jinjiangProviderParsesHTMLAndJSONAndDefersPrimaryOriginToFreeSource() throws {
+        let html = """
+        <table class="cytable">
+        <tr><td>作者</td><td>作品</td><td>类型</td><td>进度</td><td>字数</td></tr>
+        <tr>
+          <td><a href="oneauthor.php?authorid=1">墨香铜臭</a></td>
+          <td><a href="onebook.php?novelid=3200611" title="简介：为你，所向披靡！&#10;标签：灵异神怪 情有独钟 仙侠修真">天官赐福</a></td>
+          <td>原创-纯爱-架空历史-爱情-主受</td>
+          <td>完结</td>
+          <td>1093267</td>
+        </tr>
+        <tr>
+          <td><a href="oneauthor.php?authorid=2">多木木多</a></td>
+          <td><a href="onebook.php?novelid=12345" title="简介：清穿种田日常">清穿日常（剧名：卿卿日常）</a></td>
+          <td>原创-言情-古色古香-爱情</td>
+          <td>完结</td>
+          <td>2497010</td>
+        </tr>
+        </table>
+        """
+        let htmlBooks = JinjiangRankingProvider.parseBookbaseHTML(html, kindTitle: "晋江纯爱")
+        #expect(htmlBooks.count == 2)
+        #expect(htmlBooks[0].name == "天官赐福")
+        #expect(htmlBooks[0].author == "墨香铜臭")
+        #expect(htmlBooks[0].wordCount == "1093267")
+        #expect(htmlBooks[0].intro == "为你，所向披靡！")
+
+        let appJSON = """
+        {"code":"200","data":[{"channelName":"VIP金榜","data":[{"novelId":"8888","novelName":"难哄","authorName":"竹已","novelStep":"2","novelSize":"389931","novelIntroShort":"重逢甜文","cover":"https://img.example/nanhong.jpg"}]}]}
+        """
+        let jsonBooks = JinjiangRankingProvider.parseAppChannelJSON(Data(appJSON.utf8), kindTitle: "晋江言情金榜")
+        #expect(jsonBooks.count == 1)
+        #expect(jsonBooks[0].name == "难哄")
+        #expect(jsonBooks[0].coverURL == "https://img.example/nanhong.jpg")
+
+        let jjEntry = RecommendationSourceEntry(
+            source: JinjiangRankingProvider.virtualSource(),
+            kind: ExploreKind(title: "晋江纯爱", url: JinjiangRankingProvider.virtualSourceURL),
+            specificity: 3
+        )
+        var freeSource = BookSource(bookSourceUrl: "https://free-novel.example", bookSourceName: "免费书源")
+        freeSource.customOrder = 10
+        let freeEntry = RecommendationSourceEntry(
+            source: freeSource,
+            kind: ExploreKind(title: "纯爱", url: "/danmei"),
+            specificity: 3
+        )
+        let freeBook = SearchBook(
+            bookURL: "https://free-novel.example/b/1",
+            origin: freeSource.bookSourceUrl,
+            originName: freeSource.bookSourceName,
+            type: 0,
+            name: "天官赐福",
+            author: "墨香铜臭"
+        )
+
+        let aggregated = RecommendationAggregator.aggregate(collected: [
+            (jjEntry, htmlBooks),
+            (freeEntry, [freeBook])
+        ])
+        let tgcf = try #require(aggregated.first { $0.name == "天官赐福" })
+        #expect(tgcf.isJinjiangRanked == true)
+        #expect(tgcf.primaryOrigin.sourceURL == freeSource.bookSourceUrl)
+        #expect(tgcf.wordCount == "109.3万字")
+        #expect(tgcf.serialStatus == .completed)
+
+        let qingchuan = try #require(aggregated.first { $0.name == "清穿日常" })
+        #expect(qingchuan.isJinjiangRanked == true)
+        #expect(qingchuan.primaryOrigin.sourceURL == JinjiangRankingProvider.virtualSourceURL)
+
+        let jjOnly = RecommendationFeedEngine.evaluate(books: aggregated, onlyJinjiang: true)
+        #expect(jjOnly.jinjiangCount == 2)
+        #expect(jjOnly.items.count == 2)
+    }
 }
 
 private extension RecommendationTaxonomy {

@@ -167,6 +167,7 @@ public struct NetworkBookService: Sendable {
     private let networkPolicy: SourceNetworkPolicy
     private let webViewExecutor: (any SourceWebViewRequestExecuting)?
     private let snapshotRecorder: (any DifferentialSnapshotRecording)?
+    private let timeoutCap: TimeInterval?
 
     public init(
         transport: any HTTPTransport = URLSessionHTTPTransport(),
@@ -174,7 +175,8 @@ public struct NetworkBookService: Sendable {
         engine: RuleEngine = .init(),
         networkPolicy: SourceNetworkPolicy = .shared,
         webViewExecutor: (any SourceWebViewRequestExecuting)? = nil,
-        snapshotRecorder: (any DifferentialSnapshotRecording)? = nil
+        snapshotRecorder: (any DifferentialSnapshotRecording)? = nil,
+        timeoutCap: TimeInterval? = nil
     ) {
         self.transport = transport
         self.urlBuilder = urlBuilder
@@ -182,6 +184,7 @@ public struct NetworkBookService: Sendable {
         self.networkPolicy = networkPolicy
         self.webViewExecutor = webViewExecutor
         self.snapshotRecorder = snapshotRecorder
+        self.timeoutCap = timeoutCap
     }
 
     public func loadDetail(searchBook: SearchBook, source: BookSource) async -> BookDetailReport {
@@ -865,7 +868,8 @@ public struct NetworkBookService: Sendable {
     }
 
     private func execute(_ prepared: PreparedRequest, source: BookSource, stage: DifferentialStage) async throws -> HTTPResponse {
-        let timeout = min(max(Double(source.respondTime) / 1_000, 5), 180)
+        let baseTimeout = min(max(Double(source.respondTime) / 1_000, 5), 180)
+        let timeout = timeoutCap.map { min(baseTimeout, $0) } ?? baseTimeout
         return try await networkPolicy.execute(
             prepared,
             source: source,

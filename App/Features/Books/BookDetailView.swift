@@ -13,11 +13,40 @@ struct BookDetailView: View {
     @State private var openedReader: ReaderViewModel?
     @State private var opening: Task<Void, Never>?
 
-    init(searchBook: SearchBook, source: BookSource, fallbackCandidates: [SearchBook] = []) {
+    init(
+        searchBook: SearchBook,
+        source: BookSource,
+        fallbackCandidates: [SearchBook] = [],
+        timeoutCap: TimeInterval? = nil,
+        startDirectlyWithSourceSearch: Bool = false,
+        onResolved: (@MainActor (Book, BookSource, [BookChapter]) -> Void)? = nil,
+        onPrimarySourceFailed: (@MainActor (String) -> Void)? = nil
+    ) {
+        let service = timeoutCap.map { NetworkBookService(timeoutCap: $0) } ?? NetworkBookService()
         _model = StateObject(wrappedValue: BookDetailViewModel(
             searchBook: searchBook,
             source: source,
-            fallbackCandidates: fallbackCandidates
+            fallbackCandidates: fallbackCandidates,
+            startDirectlyWithSourceSearch: startDirectlyWithSourceSearch,
+            service: service,
+            onResolved: onResolved,
+            onPrimarySourceFailed: onPrimarySourceFailed
+        ))
+    }
+
+    init(
+        preloadedBook: Book,
+        source: BookSource,
+        chapters: [BookChapter],
+        onResolved: (@MainActor (Book, BookSource, [BookChapter]) -> Void)? = nil,
+        onPrimarySourceFailed: (@MainActor (String) -> Void)? = nil
+    ) {
+        _model = StateObject(wrappedValue: BookDetailViewModel(
+            preloadedBook: preloadedBook,
+            source: source,
+            chapters: chapters,
+            onResolved: onResolved,
+            onPrimarySourceFailed: onPrimarySourceFailed
         ))
     }
 
@@ -293,8 +322,14 @@ struct BookDetailView: View {
             if model.state == .loading || model.state == .idle {
                 HStack { Spacer(); ProgressView("正在解析目录…"); Spacer() }.padding(.vertical, 28)
             } else if model.state == .findingSource {
-                HStack { Spacer(); ProgressView("当前源不可用，正在自动寻找可用源…"); Spacer() }
-                    .padding(.vertical, 28)
+                HStack {
+                    Spacer()
+                    ProgressView(model.isDirectFreeSourceMatch
+                        ? "正在从免费书源匹配可用目录…"
+                        : "当前源不可用，正在自动寻找可用源…")
+                    Spacer()
+                }
+                .padding(.vertical, 28)
             } else if model.state == .failed {
                 VStack(spacing: 14) {
                     ReadingUnavailableView(

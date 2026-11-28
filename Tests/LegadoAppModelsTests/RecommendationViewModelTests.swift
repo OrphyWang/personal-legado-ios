@@ -101,6 +101,92 @@ struct RecommendationViewModelTests {
         #expect(reloaded.userState.hideShelfBooks == false)
     }
 
+    @Test func resolvedOriginAndSourceHealthEnableInstantReopenAndDemoteBrokenSources() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("RecVMHealthTests-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = RecommendationSnapshotStore(directoryURL: dir)
+        let vm = RecommendationViewModel(store: store)
+
+        var badSource = BookSource(bookSourceUrl: "https://bad.example", bookSourceName: "坏源")
+        badSource.enabled = true
+        badSource.customOrder = 1
+        var goodSource = BookSource(bookSourceUrl: "https://good.example", bookSourceName: "好源")
+        goodSource.enabled = true
+        goodSource.customOrder = 10
+
+        let badOrigin = RecommendationOrigin(sourceURL: badSource.bookSourceUrl, sourceName: badSource.bookSourceName, bookURL: "https://bad.example/1", kindTitle: "纯爱")
+        let goodOrigin = RecommendationOrigin(sourceURL: goodSource.bookSourceUrl, sourceName: goodSource.bookSourceName, bookURL: "https://good.example/1", kindTitle: "纯爱")
+
+        let book1 = RecommendedBook(
+            id: RecommendationAggregator.canonicalBookKey(name: "书一", author: "作者甲"),
+            name: "书一",
+            author: "作者甲",
+            primaryOrigin: badOrigin,
+            candidateOrigins: [badOrigin, goodOrigin]
+        )
+        let book2 = RecommendedBook(
+            id: RecommendationAggregator.canonicalBookKey(name: "书二", author: "作者乙"),
+            name: "书二",
+            author: "作者乙",
+            primaryOrigin: badOrigin,
+            candidateOrigins: [badOrigin, goodOrigin]
+        )
+
+        // Record failure on badSource and success on goodSource for book1
+        vm.recordSourceFailure(sourceURL: badSource.bookSourceUrl)
+        let resolvedBook = Book(bookUrl: "https://good.example/1", name: "书一", author: "作者甲", origin: goodSource.bookSourceUrl)
+        let chapters = [BookChapter(url: "https://good.example/c1", title: "第一章", bookUrl: resolvedBook.bookUrl, index: 0)]
+        vm.recordResolvedBook(bookID: book1.id, book: resolvedBook, source: goodSource, chapters: chapters)
+
+        // Re-opening book1 in the same session returns instant .preloaded with cached chapters
+        switch vm.openingPlan(for: book1, in: [badSource, goodSource]) {
+        case .preloaded(let b, let s, let ch):
+            #expect(b.bookUrl == resolvedBook.bookUrl)
+            #expect(s.bookSourceUrl == goodSource.bookSourceUrl)
+            #expect(ch.count == 1)
+        default:
+            Issue.record("Expected preloaded instant reopen for book1")
+        }
+
+        // Opening a DIFFERENT book (book2) demotes badSource and picks goodSource first
+        switch vm.openingPlan(for: book2, in: [badSource, goodSource]) {
+        case .direct(_, let s, _):
+            #expect(s.bookSourceUrl == goodSource.bookSourceUrl)
+        default:
+            Issue.record("Expected healthy goodSource first for book2")
+        }
+
+        // After cold reload (empty memory cache), book1 still opens goodSource directly from persisted resolvedOrigins
+        let coldVM = RecommendationViewModel(store: store)
+        coldVM.loadCachedIndexIfNeeded()
+        switch coldVM.openingPlan(for: book1, in: [badSource, goodSource]) {
+        case .direct(let search, let s, _):
+            #expect(s.bookSourceUrl == goodSource.bookSourceUrl)
+            #expect(search.bookURL == "https://good.example/1")
+        default:
+            Issue.record("Expected persisted goodSource on cold reload")
+        }
+
+        // Jinjiang-only book opens via autoMatchFreeSource directly
+        let jjOrigin = RecommendationOrigin(sourceURL: JinjiangRankingProvider.virtualSourceURL, sourceName: JinjiangRankingProvider.virtualSourceName, bookURL: "https://www.jjwxc.net/onebook.php?novelid=1", kindTitle: "晋江纯爱")
+        let jjOnly = RecommendedBook(
+            id: RecommendationAggregator.canonicalBookKey(name: "晋江独有", author: "大神"),
+            name: "晋江独有",
+            author: "大神",
+            isJinjiangRanked: true,
+            primaryOrigin: jjOrigin,
+            candidateOrigins: [jjOrigin]
+        )
+        switch coldVM.openingPlan(for: jjOnly, in: [badSource, goodSource]) {
+        case .autoMatchFreeSource(let search, _):
+            #expect(search.name == "晋江独有")
+        default:
+            Issue.record("Expected autoMatchFreeSource for Jinjiang-only book")
+        }
+    }
+
     private func waitUntil(_ condition: @MainActor () -> Bool) async throws {
         let deadline = ContinuousClock.now + .seconds(5)
         while !condition() {

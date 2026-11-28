@@ -21,6 +21,18 @@ final class RecommendationViewModel: ObservableObject {
     @Published var errorMessage: String?
     @Published var lastDismissedRecord: DismissedBookRecord?
 
+    struct CachedResolvedBook {
+        let book: Book
+        let source: BookSource
+        let chapters: [BookChapter]
+    }
+
+    enum OpeningPlan {
+        case preloaded(book: Book, source: BookSource, chapters: [BookChapter])
+        case direct(searchBook: SearchBook, source: BookSource, fallbacks: [SearchBook])
+        case autoMatchFreeSource(searchBook: SearchBook, placeholderSource: BookSource)
+    }
+
     private let store: RecommendationSnapshotStore
     private let aggregator: RecommendationAggregator
     private var updateTask: Task<Void, Never>?
@@ -28,6 +40,7 @@ final class RecommendationViewModel: ObservableObject {
     private var cachedSourceSignature = ""
     private var cachedSourceCounts: [String: Int] = [:]
     private var cachedPaginatedSourceCounts: [String: Int] = [:]
+    private var sessionResolvedCache: [String: CachedResolvedBook] = [:]
 
     var isUpdating: Bool {
         activeCategoryID != nil || isUpdatingAll
@@ -42,7 +55,13 @@ final class RecommendationViewModel: ObservableObject {
     }
 
     static func live() -> RecommendationViewModel {
-        RecommendationViewModel(store: .live(), aggregator: .init())
+        RecommendationViewModel(
+            store: .live(),
+            aggregator: RecommendationAggregator(
+                exploreService: .init(),
+                jinjiangProvider: JinjiangRankingProvider()
+            )
+        )
     }
 
     deinit {
@@ -366,26 +385,127 @@ final class RecommendationViewModel: ObservableObject {
         activeCategoryID = nil
     }
 
-    func resolveOpeningTarget(
+    func hasCachedResolution(for book: RecommendedBook) -> Bool {
+        if let cached = sessionResolvedCache[book.id], !cached.chapters.isEmpty {
+            return true
+        }
+        return userState.resolvedOrigins[book.id] != nil
+    }
+
+    func recordResolvedBook(bookID: String, book: Book, source: BookSource, chapters: [BookChapter]) {
+        guard !chapters.isEmpty else { return }
+        loadCachedIndexIfNeeded()
+        sessionResolvedCache[bookID] = CachedResolvedBook(book: book, source: source, chapters: chapters)
+
+        var updated = userState
+        updated.resolvedOrigins[bookID] = ResolvedBookOrigin(
+            sourceURL: source.bookSourceUrl,
+            sourceName: source.bookSourceName,
+            bookURL: book.bookUrl,
+            tocURL: book.tocUrl,
+            updatedAt: Date()
+        )
+        var health = updated.sourceHealth[source.bookSourceUrl] ?? SourceHealthRecord()
+        health.successes += 1
+        health.lastSucceededAt = Date()
+        updated.sourceHealth[source.bookSourceUrl] = health
+        persistUserState(updated)
+    }
+
+    func recordSourceFailure(sourceURL: String) {
+        guard sourceURL != JinjiangRankingProvider.virtualSourceURL else { return }
+        loadCachedIndexIfNeeded()
+        var updated = userState
+        var health = updated.sourceHealth[sourceURL] ?? SourceHealthRecord()
+        health.failures += 1
+        health.lastFailedAt = Date()
+        updated.sourceHealth[sourceURL] = health
+        persistUserState(updated)
+    }
+
+    func openingPlan(
         for book: RecommendedBook,
         in sources: [BookSource]
-    ) -> (searchBook: SearchBook, source: BookSource, fallbacks: [SearchBook])? {
+    ) -> OpeningPlan {
         let enabledByURL = Dictionary(
             sources.filter(\.enabled).map { ($0.bookSourceUrl, $0) },
             uniquingKeysWith: { first, _ in first }
         )
-        let orderedOrigins = [book.primaryOrigin] + book.candidateOrigins.filter {
-            $0.sourceURL != book.primaryOrigin.sourceURL
+
+        if let cached = sessionResolvedCache[book.id],
+           !cached.chapters.isEmpty,
+           let liveSource = enabledByURL[cached.source.bookSourceUrl] {
+            return .preloaded(book: cached.book, source: liveSource, chapters: cached.chapters)
         }
-        var resolved: [(searchBook: SearchBook, source: BookSource)] = []
-        for origin in orderedOrigins {
+
+        var orderedCandidates: [(searchBook: SearchBook, source: BookSource)] = []
+        var seenSourceURLs = Set<String>()
+
+        if let saved = userState.resolvedOrigins[book.id],
+           let liveSource = enabledByURL[saved.sourceURL],
+           seenSourceURLs.insert(saved.sourceURL).inserted {
+            let origin = RecommendationOrigin(
+                sourceURL: saved.sourceURL,
+                sourceName: liveSource.bookSourceName,
+                bookURL: saved.bookURL,
+                kindTitle: book.primaryOrigin.kindTitle
+            )
+            var search = book.toSearchBook(using: origin)
+            if !saved.tocURL.isEmpty { search.tocURL = saved.tocURL }
+            orderedCandidates.append((search, liveSource))
+        }
+
+        let healthMap = userState.sourceHealth
+        let now = Date()
+        let realOrigins = ([book.primaryOrigin] + book.candidateOrigins)
+            .filter { $0.sourceURL != JinjiangRankingProvider.virtualSourceURL }
+            .sorted { lhs, rhs in
+                let lh = healthMap[lhs.sourceURL]?.priorityScore(now: now) ?? 0
+                let rh = healthMap[rhs.sourceURL]?.priorityScore(now: now) ?? 0
+                if lh != rh { return lh > rh }
+                let lo = enabledByURL[lhs.sourceURL]?.customOrder ?? Int.max
+                let ro = enabledByURL[rhs.sourceURL]?.customOrder ?? Int.max
+                return lo < ro
+            }
+
+        for origin in realOrigins where seenSourceURLs.insert(origin.sourceURL).inserted {
             if let source = enabledByURL[origin.sourceURL] {
-                resolved.append((book.toSearchBook(using: origin), source))
+                orderedCandidates.append((book.toSearchBook(using: origin), source))
             }
         }
-        guard let first = resolved.first else { return nil }
-        let fallbacks = Array(resolved.dropFirst().map(\.searchBook))
-        return (first.searchBook, first.source, fallbacks)
+
+        if let first = orderedCandidates.first {
+            return .direct(
+                searchBook: first.searchBook,
+                source: first.source,
+                fallbacks: Array(orderedCandidates.dropFirst().map(\.searchBook))
+            )
+        }
+
+        return .autoMatchFreeSource(
+            searchBook: book.toSearchBook(using: book.primaryOrigin),
+            placeholderSource: JinjiangRankingProvider.virtualSource()
+        )
+    }
+
+    func resolveOpeningTarget(
+        for book: RecommendedBook,
+        in sources: [BookSource]
+    ) -> (searchBook: SearchBook, source: BookSource, fallbacks: [SearchBook])? {
+        switch openingPlan(for: book, in: sources) {
+        case .preloaded(let cachedBook, let source, _):
+            let origin = RecommendationOrigin(
+                sourceURL: source.bookSourceUrl,
+                sourceName: source.bookSourceName,
+                bookURL: cachedBook.bookUrl,
+                kindTitle: book.primaryOrigin.kindTitle
+            )
+            return (book.toSearchBook(using: origin), source, [])
+        case .direct(let searchBook, let source, let fallbacks):
+            return (searchBook, source, fallbacks)
+        case .autoMatchFreeSource:
+            return nil
+        }
     }
 
     private func refreshSourceCountCacheIfNeeded(for sources: [BookSource]) {

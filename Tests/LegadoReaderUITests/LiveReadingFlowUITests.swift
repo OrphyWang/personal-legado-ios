@@ -291,10 +291,34 @@ final class LiveReadingFlowUITests: XCTestCase {
             Thread.sleep(forTimeInterval: 1.0)
             attach("06f-recommend-page2-mined")
 
-            // Go back to 发现 and switch to 按书源 to verify original source-browse list stays intact
+            // Go back to 发现, test 纯爱耽美 Jinjiang ranking sync, then switch to 按书源
             if app.navigationBars["武侠仙侠"].exists {
                 app.navigationBars["武侠仙侠"].buttons.element(boundBy: 0).tap()
             }
+            XCTAssertTrue(app.buttons["explore.mode.sources"].waitForExistence(timeout: 10))
+
+            // Scroll to 女频与纯爱 -> open 纯爱耽美 and verify live Jinjiang ranking sync
+            app.swipeUp()
+            Thread.sleep(forTimeInterval: 0.6)
+            let danmeiCard = app.buttons["recommend.category.danmei"]
+            if danmeiCard.waitForExistence(timeout: 8) {
+                danmeiCard.tap()
+                let danmeiCTA = app.buttons["recommend.updateCategoryCTA"]
+                if danmeiCTA.waitForExistence(timeout: 10) {
+                    danmeiCTA.tap()
+                }
+                let jjPill = app.buttons["recommend.filter.jinjiang"]
+                XCTAssertTrue(jjPill.waitForExistence(timeout: 90), "Expected live Jinjiang ranking pill in 纯爱耽美")
+                jjPill.tap()
+                Thread.sleep(forTimeInterval: 1.0)
+                attach("06g-recommend-danmei-jinjiang")
+                if app.navigationBars["纯爱耽美"].exists {
+                    app.navigationBars["纯爱耽美"].buttons.element(boundBy: 0).tap()
+                }
+                app.swipeDown()
+                Thread.sleep(forTimeInterval: 0.6)
+            }
+
             XCTAssertTrue(app.buttons["explore.mode.sources"].waitForExistence(timeout: 10))
             app.buttons["explore.mode.sources"].tap()
             Thread.sleep(forTimeInterval: 1.5)

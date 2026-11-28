@@ -227,9 +227,12 @@ private struct RecommendationCategoryCard: View {
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(ReadingTheme.ink)
                         .lineLimit(1)
-                    Text("\(availableSourceCount) 源支持")
+                    Text(JinjiangRankingProvider.supports(category)
+                         ? "\(availableSourceCount) 源 · 含晋江榜"
+                         : "\(availableSourceCount) 源支持")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
                 Spacer(minLength: 0)
                 if isUpdatingThis {
@@ -281,6 +284,7 @@ struct RecommendationCategoryDetailView: View {
     @State private var wordCountFilter: RecommendationWordCountFilter = .all
     @State private var onlyMultiSource = false
     @State private var onlyNewBatch = false
+    @State private var onlyJinjiang = false
     @State private var sortMode: RecommendationSortMode = .hot
     @State private var shuffleSeed: UInt64 = 1
     @State private var filterText = ""
@@ -316,6 +320,7 @@ struct RecommendationCategoryDetailView: View {
             wordCountFilter: wordCountFilter,
             onlyMultiSource: onlyMultiSource,
             onlyNewBatch: onlyNewBatch,
+            onlyJinjiang: onlyJinjiang,
             query: filterText,
             sortMode: sortMode,
             shuffleSeed: shuffleSeed
@@ -367,17 +372,12 @@ struct RecommendationCategoryDetailView: View {
                         ForEach(Array(result.items.enumerated()), id: \.element.id) { index, item in
                             HStack(alignment: .top, spacing: 6) {
                                 NavigationLink {
-                                    if let target = recommendations.resolveOpeningTarget(for: item.book, in: sourceLibrary.sources) {
-                                        BookDetailView(
-                                            searchBook: target.searchBook,
-                                            source: target.source,
-                                            fallbackCandidates: target.fallbacks
-                                        )
-                                    } else {
-                                        SearchView(initialKeyword: BookSourceSwitchService.cleanBookTitle(item.book.name))
-                                    }
+                                    recommendationDestination(for: item.book)
                                 } label: {
-                                    RecommendationBookRow(item: item)
+                                    RecommendationBookRow(
+                                        item: item,
+                                        isCachedFastOpen: recommendations.hasCachedResolution(for: item.book)
+                                    )
                                 }
                                 .buttonStyle(.plain)
                                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -668,6 +668,27 @@ struct RecommendationCategoryDetailView: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     statusChip(title: "全部 (\(result.visiblePoolCount))", target: .all, id: "recommend.filter.all")
+                    if result.jinjiangCount > 0 {
+                        Button {
+                            onlyJinjiang.toggle()
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "crown.fill")
+                                    .font(.caption2)
+                                Text("晋江榜 (\(result.jinjiangCount))")
+                                    .font(.caption.weight(.medium))
+                            }
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 6)
+                            .background(
+                                onlyJinjiang ? Color.pink.opacity(0.18) : ReadingTheme.groupedCanvas,
+                                in: Capsule()
+                            )
+                            .foregroundStyle(onlyJinjiang ? Color.pink : ReadingTheme.ink)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("recommend.filter.jinjiang")
+                    }
                     statusChip(title: "连载 (\(result.serializingCount))", target: .serializing, id: "recommend.filter.serializing")
                     statusChip(title: "完本 (\(result.completedCount))", target: .completed, id: "recommend.filter.completed")
 
@@ -890,6 +911,51 @@ struct RecommendationCategoryDetailView: View {
         .frame(maxWidth: .infinity)
     }
 
+    @ViewBuilder
+    private func recommendationDestination(for book: RecommendedBook) -> some View {
+        let bookID = book.id
+        let onResolved: @MainActor (Book, BookSource, [BookChapter]) -> Void = { resolvedBook, resolvedSource, chapters in
+            recommendations.recordResolvedBook(
+                bookID: bookID,
+                book: resolvedBook,
+                source: resolvedSource,
+                chapters: chapters
+            )
+        }
+        let onFailed: @MainActor (String) -> Void = { failedSourceURL in
+            recommendations.recordSourceFailure(sourceURL: failedSourceURL)
+        }
+        switch recommendations.openingPlan(for: book, in: sourceLibrary.sources) {
+        case .preloaded(let cachedBook, let source, let chapters):
+            BookDetailView(
+                preloadedBook: cachedBook,
+                source: source,
+                chapters: chapters,
+                onResolved: onResolved,
+                onPrimarySourceFailed: onFailed
+            )
+        case .direct(let searchBook, let source, let fallbacks):
+            BookDetailView(
+                searchBook: searchBook,
+                source: source,
+                fallbackCandidates: fallbacks,
+                timeoutCap: 8,
+                onResolved: onResolved,
+                onPrimarySourceFailed: onFailed
+            )
+        case .autoMatchFreeSource(let searchBook, let placeholder):
+            BookDetailView(
+                searchBook: searchBook,
+                source: placeholder,
+                fallbackCandidates: [],
+                timeoutCap: 8,
+                startDirectlyWithSourceSearch: true,
+                onResolved: onResolved,
+                onPrimarySourceFailed: onFailed
+            )
+        }
+    }
+
     private var emptyPrompt: some View {
         VStack(spacing: 14) {
             Image(systemName: category.systemImage)
@@ -927,6 +993,7 @@ struct RecommendationCategoryDetailView: View {
 
 private struct RecommendationBookRow: View {
     let item: RecommendationFeedResult.Item
+    var isCachedFastOpen = false
 
     private var book: RecommendedBook { item.book }
 
@@ -940,6 +1007,24 @@ private struct RecommendationBookRow: View {
                     .lineLimit(2)
 
                 HStack(spacing: 5) {
+                    if book.isJinjiangRanked {
+                        Text("晋江榜")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(Color.pink)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 2)
+                            .background(Color.pink.opacity(0.14), in: Capsule())
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    if isCachedFastOpen {
+                        Text("秒开")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(Color.green)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 2)
+                            .background(Color.green.opacity(0.14), in: Capsule())
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
                     if item.isNewBatch {
                         Text("新发现")
                             .font(.system(size: 10, weight: .semibold))
@@ -1032,7 +1117,9 @@ private struct RecommendationBookRow: View {
                             .fixedSize(horizontal: true, vertical: false)
                     }
 
-                    Text(book.primaryOrigin.sourceName)
+                    Text(book.primaryOrigin.sourceURL == JinjiangRankingProvider.virtualSourceURL
+                         ? "晋江原榜 · 自动匹配免费源"
+                         : book.primaryOrigin.sourceName)
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
