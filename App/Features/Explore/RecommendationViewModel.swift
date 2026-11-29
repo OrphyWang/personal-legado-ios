@@ -24,6 +24,7 @@ final class RecommendationViewModel: ObservableObject {
     @Published private(set) var verifyTotal = 0
     @Published private(set) var verifyPassed = 0
     @Published private(set) var verifyDiscarded = 0
+    @Published private(set) var verifyTimedOut = 0
     @Published private(set) var verifyTrippedSources = 0
     @Published private(set) var allCategoriesCompleted = 0
     @Published private(set) var allCategoriesTotal = 0
@@ -593,6 +594,7 @@ final class RecommendationViewModel: ObservableObject {
         verifyTotal = 0
         verifyPassed = 0
         verifyDiscarded = 0
+        verifyTimedOut = 0
         verifyTrippedSources = 0
     }
 
@@ -735,6 +737,7 @@ final class RecommendationViewModel: ObservableObject {
         verifyTotal = max(totalCandidates, verifiedOffset + discardedOffset + candidatesToVerify.count)
         verifyPassed = verifiedOffset
         verifyDiscarded = discardedOffset
+        verifyTimedOut = 0
         verifyTrippedSources = 0
 
         activeCheckpointContext = ActiveCheckpointContext(
@@ -768,6 +771,7 @@ final class RecommendationViewModel: ObservableObject {
         var verifiedBatch: [RecommendedBook] = []
         verifiedBatch.reserveCapacity(min(candidatesToVerify.count, 256))
         var discardedInBatch = 0
+        var timedOutInBatch = 0
         var pendingResolvedOrigins: [String: ResolvedBookOrigin] = [:]
         var succeededSourcesDelta: [String: Int] = [:]
         var failedSourcesDelta: [String: Int] = [:]
@@ -881,8 +885,9 @@ final class RecommendationViewModel: ObservableObject {
                     _ = flushVerifiedSnapshot(persistToDisk: shouldPersist)
                 }
 
-            case .discarded(let bookID, let failedURLs):
+            case .discarded(let bookID, let failedURLs, let timedOut):
                 discardedInBatch += 1
+                if timedOut { timedOutInBatch += 1 }
                 activeCheckpointContext?.remainingByID.removeValue(forKey: bookID)
                 activeCheckpointContext?.discardedSoFar = discardedOffset + discardedInBatch
                 for url in failedURLs {
@@ -899,6 +904,7 @@ final class RecommendationViewModel: ObservableObject {
                     verifyTotal = max(totalCandidates, verifiedOffset + discardedOffset + progress.totalCandidates)
                     verifyPassed = verifiedOffset + progress.verifiedBooks
                     verifyDiscarded = discardedOffset + progress.discardedBooks
+                    verifyTimedOut = progress.timedOutBooks
                     verifyTrippedSources = progress.trippedSources
                     lastProgressFlush = now
                 }
@@ -910,6 +916,7 @@ final class RecommendationViewModel: ObservableObject {
         let totalDiscarded = discardedOffset + discardedInBatch
         if activeRunID == runID {
             verifyDiscarded = totalDiscarded
+            verifyTimedOut = timedOutInBatch
             verifyPassed = verifiedOffset + verifiedBatch.count
         }
         activeCheckpointContext = nil

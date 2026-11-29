@@ -1806,6 +1806,7 @@ public struct RecommendationVerificationProgress: Sendable, Equatable {
     public let totalCandidates: Int
     public let verifiedBooks: Int
     public let discardedBooks: Int
+    public let timedOutBooks: Int
     public let trippedSources: Int
 
     public init(
@@ -1818,6 +1819,7 @@ public struct RecommendationVerificationProgress: Sendable, Equatable {
         totalCandidates: Int,
         verifiedBooks: Int,
         discardedBooks: Int,
+        timedOutBooks: Int = 0,
         trippedSources: Int
     ) {
         self.categoryID = categoryID
@@ -1829,6 +1831,7 @@ public struct RecommendationVerificationProgress: Sendable, Equatable {
         self.totalCandidates = totalCandidates
         self.verifiedBooks = verifiedBooks
         self.discardedBooks = discardedBooks
+        self.timedOutBooks = timedOutBooks
         self.trippedSources = trippedSources
     }
 }
@@ -1860,7 +1863,7 @@ public struct VerifiedRecommendationBook: Sendable {
 
 public enum RecommendationVerificationEvent: Sendable {
     case verified(VerifiedRecommendationBook)
-    case discarded(bookID: String, failedSourceURLs: [String])
+    case discarded(bookID: String, failedSourceURLs: [String], timedOut: Bool)
     case progress(RecommendationVerificationProgress)
 }
 
@@ -1971,46 +1974,70 @@ private final class HostConcurrencyLimiter: @unchecked Sendable {
     }
 }
 
+private enum ProbeFailureKind: Sendable {
+    case hardRuleOrEmpty
+    case timeout
+}
+
 private final class VerificationCircuitBreaker: @unchecked Sendable {
-    private let failureThreshold: Int
+    /// Weighted failure score threshold: hard rule/404 failure adds +2 (trips after 2 failures),
+    /// transient network timeout adds +1 (trips only after 4 consecutive timeouts with 0 successes).
+    private let weightThreshold: Int
     private let lock = NSLock()
     private var successes: [String: Int] = [:]
-    private var failures: [String: Int] = [:]
+    private var hardPoints: [String: Int] = [:]
+    private var timeoutPoints: [String: Int] = [:]
 
-    init(failureThreshold: Int = 2) {
-        self.failureThreshold = max(failureThreshold, 1)
+    init(hardFailureThreshold: Int = 2) {
+        self.weightThreshold = max(hardFailureThreshold, 1) * 2
     }
 
     func isTripped(_ sourceURL: String) -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return failures[sourceURL, default: 0] >= failureThreshold && successes[sourceURL, default: 0] == 0
+        lock.withLock {
+            let totalWeight = hardPoints[sourceURL, default: 0] + timeoutPoints[sourceURL, default: 0]
+            return totalWeight >= weightThreshold && successes[sourceURL, default: 0] == 0
+        }
+    }
+
+    func wasTrippedByTimeout(_ sourceURL: String) -> Bool {
+        lock.withLock {
+            let h = hardPoints[sourceURL, default: 0]
+            let t = timeoutPoints[sourceURL, default: 0]
+            return (h + t) >= weightThreshold && successes[sourceURL, default: 0] == 0 && t > h
+        }
     }
 
     func liveSuccessCount(_ sourceURL: String) -> Int {
-        lock.lock()
-        defer { lock.unlock() }
-        return successes[sourceURL, default: 0]
+        lock.withLock {
+            successes[sourceURL, default: 0]
+        }
     }
 
     func recordSuccess(_ sourceURL: String) {
-        lock.lock()
-        successes[sourceURL, default: 0] += 1
-        lock.unlock()
+        lock.withLock {
+            successes[sourceURL, default: 0] += 1
+        }
     }
 
-    func recordFailure(_ sourceURL: String) {
-        lock.lock()
-        failures[sourceURL, default: 0] += 1
-        lock.unlock()
+    func recordFailure(_ sourceURL: String, kind: ProbeFailureKind) {
+        lock.withLock {
+            switch kind {
+            case .hardRuleOrEmpty:
+                hardPoints[sourceURL, default: 0] += 2
+            case .timeout:
+                timeoutPoints[sourceURL, default: 0] += 1
+            }
+        }
     }
 
     func trippedCount() -> Int {
-        lock.lock()
-        defer { lock.unlock() }
-        return failures.reduce(0) { count, entry in
-            let tripped = entry.value >= failureThreshold && successes[entry.key, default: 0] == 0
-            return count + (tripped ? 1 : 0)
+        lock.withLock {
+            let allKeys = Set(hardPoints.keys).union(timeoutPoints.keys)
+            return allKeys.reduce(0) { count, key in
+                let totalWeight = hardPoints[key, default: 0] + timeoutPoints[key, default: 0]
+                let tripped = totalWeight >= weightThreshold && successes[key, default: 0] == 0
+                return count + (tripped ? 1 : 0)
+            }
         }
     }
 }
@@ -2030,15 +2057,15 @@ public struct RecommendationSourceVerifier: Sendable {
     private let fastVerifyChapterLimit: Int
 
     public init(
-        bookService: NetworkBookService = .init(timeoutCap: 3.5),
+        bookService: NetworkBookService = .init(timeoutCap: 4.5),
         searchService: BookSearchService = .init(),
-        maxConcurrent: Int = 40,
-        maxPerHost: Int = 3,
+        maxConcurrent: Int = 36,
+        maxPerHost: Int = 2,
         maxConcurrentFallbackSearches: Int = 6,
         maxKnownOriginsPerBook: Int = 3,
         maxFallbackSearchSources: Int = 10,
-        probeHardDeadline: TimeInterval = 5.0,
-        fallbackHardDeadline: TimeInterval = 6.0,
+        probeHardDeadline: TimeInterval = 6.0,
+        fallbackHardDeadline: TimeInterval = 7.0,
         cacheTTL: TimeInterval = 72 * 3600,
         fullTOCPreloadCount: Int = 60,
         fastVerifyChapterLimit: Int = 5
@@ -2050,8 +2077,8 @@ public struct RecommendationSourceVerifier: Sendable {
         self.maxConcurrentFallbackSearches = max(maxConcurrentFallbackSearches, 1)
         self.maxKnownOriginsPerBook = max(maxKnownOriginsPerBook, 1)
         self.maxFallbackSearchSources = max(maxFallbackSearchSources, 0)
-        self.probeHardDeadline = max(probeHardDeadline, 1.0)
-        self.fallbackHardDeadline = max(fallbackHardDeadline, 2.0)
+        self.probeHardDeadline = max(probeHardDeadline, 0.1)
+        self.fallbackHardDeadline = max(fallbackHardDeadline, 0.5)
         self.cacheTTL = max(cacheTTL, 0)
         self.fullTOCPreloadCount = max(fullTOCPreloadCount, 0)
         self.fastVerifyChapterLimit = max(fastVerifyChapterLimit, 1)
@@ -2062,6 +2089,19 @@ public struct RecommendationSourceVerifier: Sendable {
             return false
         }
         return !next.isEmpty
+    }
+
+    public static func expectedProbeSteps(for source: BookSource) -> Int {
+        let hasSeparateTOC = !(source.ruleBookInfo?.tocUrl?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        let paginated = hasPaginatedTOC(source)
+        return 1 + (hasSeparateTOC ? 1 : 0) + (paginated ? 1 : 0)
+    }
+
+    public func effectiveProbeDeadline(for source: BookSource) -> TimeInterval {
+        let steps = Self.expectedProbeSteps(for: source)
+        if steps >= 3 { return probeHardDeadline * 1.9 }
+        if steps == 2 { return probeHardDeadline * 1.5 }
+        return probeHardDeadline
     }
 
     public func verifyBooksStream(
@@ -2107,10 +2147,11 @@ public struct RecommendationSourceVerifier: Sendable {
 
                 let hostLimiter = HostConcurrencyLimiter(maxPerHost: verifier.maxPerHost)
                 let fallbackLimiter = AsyncSlotLimiter(limit: verifier.maxConcurrentFallbackSearches)
-                let circuitBreaker = VerificationCircuitBreaker(failureThreshold: 2)
+                let circuitBreaker = VerificationCircuitBreaker(hardFailureThreshold: 2)
                 var processed = 0
                 var verifiedCount = 0
                 var discardedCount = 0
+                var timedOutCount = 0
 
                 continuation.yield(.progress(RecommendationVerificationProgress(
                     categoryID: categoryID,
@@ -2122,6 +2163,7 @@ public struct RecommendationSourceVerifier: Sendable {
                     totalCandidates: total,
                     verifiedBooks: 0,
                     discardedBooks: 0,
+                    timedOutBooks: 0,
                     trippedSources: 0
                 )))
 
@@ -2161,10 +2203,11 @@ public struct RecommendationSourceVerifier: Sendable {
                             processed += 1
                             verifiedCount += 1
                             continuation.yield(.verified(item))
-                        case .discarded(let bookID, let failedURLs):
+                        case .discarded(let bookID, let failedURLs, let timedOut):
                             processed += 1
                             discardedCount += 1
-                            continuation.yield(.discarded(bookID: bookID, failedSourceURLs: failedURLs))
+                            if timedOut { timedOutCount += 1 }
+                            continuation.yield(.discarded(bookID: bookID, failedSourceURLs: failedURLs, timedOut: timedOut))
                         case .cancelled:
                             break
                         }
@@ -2179,6 +2222,7 @@ public struct RecommendationSourceVerifier: Sendable {
                             totalCandidates: total,
                             verifiedBooks: verifiedCount,
                             discardedBooks: discardedCount,
+                            timedOutBooks: timedOutCount,
                             trippedSources: circuitBreaker.trippedCount()
                         )))
 
@@ -2199,8 +2243,21 @@ public struct RecommendationSourceVerifier: Sendable {
 
     private enum SingleBookResult: Sendable {
         case verified(VerifiedRecommendationBook)
-        case discarded(String, [String])
+        case discarded(String, [String], Bool)
         case cancelled
+    }
+
+    private static func isTimeoutFailure(_ report: BookDetailAndChaptersReport?) -> Bool {
+        guard let report else { return true }
+        return report.diagnostics.contains { diag in
+            let code = diag.code.lowercased()
+            let msg = diag.message.lowercased()
+            return code.contains("timeout")
+                || msg.contains("timed out")
+                || msg.contains("timeout")
+                || msg.contains("-1001")
+                || msg.contains("超时")
+        }
     }
 
     private func verifySingleBook(
@@ -2265,11 +2322,17 @@ public struct RecommendationSourceVerifier: Sendable {
 
         var failedURLs: [String] = []
         var triedSources = Set<String>()
+        var hadTimeout = false
 
         for origin in realOrigins.prefix(maxKnownOriginsPerBook) {
             if Task.isCancelled { return .cancelled }
-            guard let source = enabledByURL[origin.sourceURL],
-                  !circuitBreaker.isTripped(source.bookSourceUrl) else { continue }
+            guard let source = enabledByURL[origin.sourceURL] else { continue }
+            if circuitBreaker.isTripped(source.bookSourceUrl) {
+                if circuitBreaker.wasTrippedByTimeout(source.bookSourceUrl) {
+                    hadTimeout = true
+                }
+                continue
+            }
             triedSources.insert(source.bookSourceUrl)
 
             let searchBook = book.toSearchBook(using: origin)
@@ -2299,7 +2362,9 @@ public struct RecommendationSourceVerifier: Sendable {
                     usedCache: false
                 ))
             } else {
-                circuitBreaker.recordFailure(source.bookSourceUrl)
+                let isTimeout = Self.isTimeoutFailure(report)
+                if isTimeout { hadTimeout = true }
+                circuitBreaker.recordFailure(source.bookSourceUrl, kind: isTimeout ? .timeout : .hardRuleOrEmpty)
                 failedURLs.append(source.bookSourceUrl)
             }
         }
@@ -2308,14 +2373,14 @@ public struct RecommendationSourceVerifier: Sendable {
         // Single-source non-Jinjiang books whose sole source failed are discarded immediately to avoid stalling the queue.
         let allowFallbackSearch = book.isJinjiangRanked || book.recommendCount >= 2
         guard allowFallbackSearch else {
-            return Task.isCancelled ? .cancelled : .discarded(book.id, failedURLs)
+            return Task.isCancelled ? .cancelled : .discarded(book.id, failedURLs, hadTimeout)
         }
 
         let remainingSearchSources = fastSearchPool.filter {
             !triedSources.contains($0.bookSourceUrl) && !circuitBreaker.isTripped($0.bookSourceUrl)
         }
         guard !Task.isCancelled, !remainingSearchSources.isEmpty else {
-            return Task.isCancelled ? .cancelled : .discarded(book.id, failedURLs)
+            return Task.isCancelled ? .cancelled : .discarded(book.id, failedURLs, hadTimeout)
         }
 
         let fallbackResult: VerifiedRecommendationBook?
@@ -2338,7 +2403,7 @@ public struct RecommendationSourceVerifier: Sendable {
         if let verified = fallbackResult {
             return .verified(verified)
         }
-        return .discarded(book.id, failedURLs)
+        return .discarded(book.id, failedURLs, hadTimeout)
     }
 
     private func probeOriginWithLimiter(
@@ -2348,7 +2413,7 @@ public struct RecommendationSourceVerifier: Sendable {
         hostLimiter: HostConcurrencyLimiter
     ) async -> BookDetailAndChaptersReport? {
         let service = bookService
-        let deadline = probeHardDeadline
+        let deadline = effectiveProbeDeadline(for: source)
         let paginated = Self.hasPaginatedTOC(source)
         let maxTocPages = paginated ? 2 : 1
         let maxChapters: Int? = (preloadFullTOC && !paginated) ? nil : fastVerifyChapterLimit
@@ -2485,7 +2550,8 @@ public struct RecommendationSourceVerifier: Sendable {
                         usedCache: false
                     )
                 } else {
-                    circuitBreaker.recordFailure(source.bookSourceUrl)
+                    let isTimeout = Self.isTimeoutFailure(report)
+                    circuitBreaker.recordFailure(source.bookSourceUrl, kind: isTimeout ? .timeout : .hardRuleOrEmpty)
                 }
             }
         }

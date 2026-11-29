@@ -489,7 +489,7 @@ struct RecommendationCatalogTests {
             switch event {
             case .verified(let item):
                 verified.append(item)
-            case .discarded(let bookID, _):
+            case .discarded(let bookID, _, _):
                 discarded.append(bookID)
             case .progress(let progress):
                 lastProgress = progress
@@ -575,6 +575,86 @@ struct RecommendationCatalogTests {
         #expect(fastReport.isUsable == true)
         #expect(fastReport.chapters.count == 5)
         #expect(fastReport.isCompleteTOC == false)
+    }
+
+    @Test func dynamicDeadlineScalesByStepsAndTimeoutCircuitBreakerToleratesThreeSlowBooks() async {
+        var step1Source = BookSource(bookSourceUrl: "https://step1.example", bookSourceName: "单步源")
+        step1Source.ruleBookInfo = .init(name: "$.name")
+        step1Source.ruleToc = .init(chapterList: "$.chapters", chapterName: "$.title", chapterUrl: "$.url")
+
+        var step2Source = BookSource(bookSourceUrl: "https://step2.example", bookSourceName: "两步源")
+        step2Source.ruleBookInfo = .init(name: "$.name", tocUrl: "$.tocUrl")
+        step2Source.ruleToc = .init(chapterList: "$.chapters", chapterName: "$.title", chapterUrl: "$.url")
+
+        var step3Source = BookSource(bookSourceUrl: "https://step3.example", bookSourceName: "三步源")
+        step3Source.ruleBookInfo = .init(name: "$.name", tocUrl: "$.tocUrl")
+        step3Source.ruleToc = .init(chapterList: "$.chapters", chapterName: "$.title", chapterUrl: "$.url", nextTocUrl: "$.next")
+
+        let defaultVerifier = RecommendationSourceVerifier()
+        #expect(RecommendationSourceVerifier.expectedProbeSteps(for: step1Source) == 1)
+        #expect(RecommendationSourceVerifier.expectedProbeSteps(for: step2Source) == 2)
+        #expect(RecommendationSourceVerifier.expectedProbeSteps(for: step3Source) == 3)
+        #expect(defaultVerifier.effectiveProbeDeadline(for: step1Source) == 6.0)
+        #expect(defaultVerifier.effectiveProbeDeadline(for: step2Source) == 9.0)
+        #expect(defaultVerifier.effectiveProbeDeadline(for: step3Source) > 11.0)
+
+        // Timeout-tolerant circuit breaker: 3 consecutive timeouts do NOT trip the source, so book #4 succeeds!
+        let transport = TimeoutRecoveryTransport()
+        var flakySource = BookSource(bookSourceUrl: "https://flaky.example", bookSourceName: "偶发慢源")
+        flakySource.enabled = true
+        flakySource.ruleBookInfo = .init(name: "$.name", author: "$.author")
+        flakySource.ruleToc = .init(chapterList: "$.chapters", chapterName: "$.title", chapterUrl: "$.url")
+
+        let verifier = RecommendationSourceVerifier(
+            bookService: NetworkBookService(transport: transport, networkPolicy: .init(), timeoutCap: 2.0),
+            searchService: BookSearchService(transport: transport, networkPolicy: .init()),
+            maxConcurrent: 1,
+            maxPerHost: 1,
+            maxFallbackSearchSources: 0,
+            probeHardDeadline: 0.25
+        )
+        let books = (1...4).map { idx in
+            let origin = RecommendationOrigin(sourceURL: flakySource.bookSourceUrl, sourceName: flakySource.bookSourceName, bookURL: "https://flaky.example/b/\(idx)", kindTitle: "玄幻")
+            return RecommendedBook(
+                id: RecommendationAggregator.canonicalBookKey(name: "慢书\(idx)", author: "甲"),
+                name: "慢书\(idx)",
+                author: "甲",
+                primaryOrigin: origin,
+                candidateOrigins: [origin]
+            )
+        }
+
+        var verifiedNames: [String] = []
+        var timedOutDiscards = 0
+        var lastTripped = 0
+        for await event in verifier.verifyBooksStream(
+            categoryID: RecommendationCategory.xuanhuan.id,
+            candidates: books,
+            sources: [flakySource]
+        ) {
+            switch event {
+            case .verified(let item):
+                verifiedNames.append(item.recommendedBook.name)
+            case .discarded(_, _, let timedOut):
+                if timedOut { timedOutDiscards += 1 }
+            case .progress(let progress):
+                lastTripped = progress.trippedSources
+            }
+        }
+        #expect(timedOutDiscards == 3)
+        #expect(verifiedNames == ["慢书4"])
+        #expect(lastTripped == 0)
+    }
+}
+
+private actor TimeoutRecoveryTransport: HTTPTransport {
+    func data(for request: URLRequest) async throws -> HTTPResponse {
+        let url = request.url!.absoluteString
+        if url.hasSuffix("/b/4") {
+            let ok = #"{"name":"慢书4","author":"甲","chapters":[{"title":"第一章 恢复","url":"/c/1"}]}"#
+            return .init(data: Data(ok.utf8), statusCode: 200, headers: [:], finalURL: request.url!)
+        }
+        throw URLError(.timedOut)
     }
 }
 

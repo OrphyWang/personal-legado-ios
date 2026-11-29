@@ -199,8 +199,9 @@ struct RecommendationHomeSection: View {
                     total: Double(max(recommendations.verifyTotal, 1))
                 )
                 .tint(Color.green)
-                let trippedNote = recommendations.verifyTrippedSources > 0 ? " · 熔断 \(recommendations.verifyTrippedSources) 失效源" : ""
-                Text("已确认 \(recommendations.verifyPassed) 本可读 · 舍弃 \(recommendations.verifyDiscarded) 本无源\(trippedNote)（随时可停止保留结果）")
+                let timeoutNote = recommendations.verifyTimedOut > 0 ? "（含超时 \(recommendations.verifyTimedOut)）" : ""
+                let trippedNote = recommendations.verifyTrippedSources > 0 ? " · 熔断 \(recommendations.verifyTrippedSources) 源" : ""
+                Text("已确认 \(recommendations.verifyPassed) 本可读 · 舍弃 \(recommendations.verifyDiscarded) 本\(timeoutNote)\(trippedNote)")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             } else {
@@ -830,11 +831,12 @@ struct RecommendationCategoryDetailView: View {
                     total: Double(max(recommendations.verifyTotal, 1))
                 )
                 .tint(Color.green)
-                HStack(spacing: 8) {
+                HStack(spacing: 6) {
                     Text("已确认 \(recommendations.verifyPassed) 本可读")
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(Color.green)
-                    Text("· 已舍弃 \(recommendations.verifyDiscarded) 本无源")
+                    let timeoutDetail = recommendations.verifyTimedOut > 0 ? "（超时 \(recommendations.verifyTimedOut)）" : ""
+                    Text("· 舍弃 \(recommendations.verifyDiscarded) 本\(timeoutDetail)")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                     if recommendations.verifyTrippedSources > 0 {

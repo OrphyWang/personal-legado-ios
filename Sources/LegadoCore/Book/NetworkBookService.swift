@@ -1127,6 +1127,9 @@ public struct NetworkBookService: Sendable {
 
     private func diagnostic(_ error: Error, stage: String, rule: String) -> RuleDiagnostic {
         if let error = error as? RuleEngineError { return error.diagnostic }
+        if (error as? URLError)?.code == .timedOut {
+            return diagnostic(code: "\(stage).timeout", message: error.localizedDescription, rule: rule)
+        }
         return diagnostic(code: "\(stage).request", message: error.localizedDescription, rule: rule)
     }
 
