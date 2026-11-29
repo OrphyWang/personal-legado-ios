@@ -512,6 +512,105 @@ struct RecommendationCatalogTests {
         #expect(goodVerified.recommendedBook.wordCount == "125万字")
         #expect(goodVerified.isCompleteTOC == true)
     }
+
+    @Test func bogusUndefinedNextTocUrlIsIgnoredAndBrokenPageTwoRejectedInFavorOfSinglePage() async throws {
+        let transport = PaginationSafetyTransport()
+        let bookService = NetworkBookService(transport: transport, networkPolicy: .init(), timeoutCap: 3.5)
+
+        // 1. Source whose nextTocUrl evaluates to literal "undefined" (real zzdushu bug) must ignore it without 404
+        var undefinedSource = BookSource(bookSourceUrl: "https://undef.example", bookSourceName: "防undefined源")
+        undefinedSource.enabled = true
+        undefinedSource.ruleBookInfo = .init(name: "$.name", author: "$.author")
+        undefinedSource.ruleToc = .init(chapterList: "$.chapters", chapterName: "$.title", chapterUrl: "$.url", nextTocUrl: "$.nextUrl")
+
+        let undefSearch = SearchBook(bookURL: "https://undef.example/b/1", origin: undefinedSource.bookSourceUrl, originName: undefinedSource.bookSourceName, type: 0, name: "人间万物主", author: "祈安年")
+        let undefReport = await bookService.loadDetailAndChapters(searchBook: undefSearch, source: undefinedSource, maxTocPages: 2)
+        #expect(undefReport.isUsable == true)
+        #expect(undefReport.chapters.count == 2)
+        #expect(await transport.requestedUndefinedURL() == false)
+
+        // 2. Source whose page 2 returns real 404 must be rejected by verifier in favor of healthy single-page source
+        var brokenPaginated = BookSource(bookSourceUrl: "https://brokenpage2.example", bookSourceName: "分页坏源")
+        brokenPaginated.enabled = true
+        brokenPaginated.customOrder = 1
+        brokenPaginated.ruleBookInfo = .init(name: "$.name", author: "$.author")
+        brokenPaginated.ruleToc = .init(chapterList: "$.chapters", chapterName: "$.title", chapterUrl: "$.url", nextTocUrl: "$.nextUrl")
+
+        var singlePageGood = BookSource(bookSourceUrl: "https://singlegood.example", bookSourceName: "单页好源")
+        singlePageGood.enabled = true
+        singlePageGood.customOrder = 50
+        singlePageGood.ruleBookInfo = .init(name: "$.name", author: "$.author")
+        singlePageGood.ruleToc = .init(chapterList: "$.chapters", chapterName: "$.title", chapterUrl: "$.url")
+
+        let verifier = RecommendationSourceVerifier(
+            bookService: bookService,
+            searchService: BookSearchService(transport: transport, networkPolicy: .init()),
+            maxConcurrent: 2,
+            maxFallbackSearchSources: 0
+        )
+        let badOrigin = RecommendationOrigin(sourceURL: brokenPaginated.bookSourceUrl, sourceName: brokenPaginated.bookSourceName, bookURL: "https://brokenpage2.example/b/1", kindTitle: "玄幻")
+        let goodOrigin = RecommendationOrigin(sourceURL: singlePageGood.bookSourceUrl, sourceName: singlePageGood.bookSourceName, bookURL: "https://singlegood.example/b/1", kindTitle: "玄幻")
+        let onlyBadBook = RecommendedBook(id: RecommendationAggregator.canonicalBookKey(name: "仅坏分页书", author: "甲"), name: "仅坏分页书", author: "甲", primaryOrigin: badOrigin, candidateOrigins: [badOrigin])
+        let dualBook = RecommendedBook(id: RecommendationAggregator.canonicalBookKey(name: "双源书", author: "乙"), name: "双源书", author: "乙", primaryOrigin: badOrigin, candidateOrigins: [badOrigin, goodOrigin])
+
+        var verified: [VerifiedRecommendationBook] = []
+        var discardedCount = 0
+        for await event in verifier.verifyBooksStream(
+            categoryID: RecommendationCategory.xuanhuan.id,
+            candidates: [onlyBadBook, dualBook],
+            sources: [brokenPaginated, singlePageGood]
+        ) {
+            if case .verified(let item) = event { verified.append(item) }
+            if case .discarded = event { discardedCount += 1 }
+        }
+        #expect(discardedCount == 1)
+        #expect(verified.count == 1)
+        #expect(verified[0].recommendedBook.name == "双源书")
+        #expect(verified[0].source.bookSourceUrl == singlePageGood.bookSourceUrl)
+        #expect(verified[0].isCompleteTOC == true)
+
+        // 3. Fast-verify mode parses at most 5 chapters from a 20-chapter book and marks isCompleteTOC = false
+        let fastSearch = SearchBook(bookURL: "https://singlegood.example/b/many", origin: singlePageGood.bookSourceUrl, originName: singlePageGood.bookSourceName, type: 0, name: "长篇书", author: "丙")
+        let fastReport = await bookService.loadDetailAndChapters(searchBook: fastSearch, source: singlePageGood, maxTocPages: 1, maxChaptersToParse: 5)
+        #expect(fastReport.isUsable == true)
+        #expect(fastReport.chapters.count == 5)
+        #expect(fastReport.isCompleteTOC == false)
+    }
+}
+
+private actor PaginationSafetyTransport: HTTPTransport {
+    private var hitUndefined = false
+
+    func requestedUndefinedURL() -> Bool { hitUndefined }
+
+    func data(for request: URLRequest) async throws -> HTTPResponse {
+        let url = request.url!.absoluteString
+        if url.contains("undefined") {
+            hitUndefined = true
+            return .init(data: Data(), statusCode: 404, headers: [:], finalURL: request.url!)
+        }
+        if url.contains("undef.example/b/1") {
+            let json = #"{"name":"人间万物主","author":"祈安年","nextUrl":"undefined","chapters":[{"title":"第1章","url":"/c/1"},{"title":"第2章","url":"/c/2"}]}"#
+            return .init(data: Data(json.utf8), statusCode: 200, headers: [:], finalURL: request.url!)
+        }
+        if url.contains("brokenpage2.example/b/1") {
+            let json = #"{"name":"坏分页","author":"甲","nextUrl":"https://brokenpage2.example/b/page2-404","chapters":[{"title":"第1章","url":"/c/1"}]}"#
+            return .init(data: Data(json.utf8), statusCode: 200, headers: [:], finalURL: request.url!)
+        }
+        if url.contains("brokenpage2.example/b/page2-404") {
+            return .init(data: Data("Not Found".utf8), statusCode: 404, headers: [:], finalURL: request.url!)
+        }
+        if url.contains("singlegood.example/b/many") {
+            let list = (1...20).map { #"{"title":"第\#($0)章","url":"/c/\#($0)"}"# }.joined(separator: ",")
+            let json = #"{"name":"长篇书","author":"丙","chapters":[\#(list)]}"#
+            return .init(data: Data(json.utf8), statusCode: 200, headers: [:], finalURL: request.url!)
+        }
+        if url.contains("singlegood.example/b/1") {
+            let json = #"{"name":"双源书","author":"乙","chapters":[{"title":"第1章","url":"/c/1"},{"title":"第2章","url":"/c/2"}]}"#
+            return .init(data: Data(json.utf8), statusCode: 200, headers: [:], finalURL: request.url!)
+        }
+        throw URLError(.fileDoesNotExist)
+    }
 }
 
 private actor SamePageVerifyTransport: HTTPTransport {

@@ -18,6 +18,9 @@ struct RecommendationHomeSection: View {
             controlCard
             if recommendations.isUpdating {
                 progressCard
+            } else if let checkpoint = recommendations.pendingCheckpoint,
+                      let cat = RecommendationCategory.category(id: checkpoint.categoryID) {
+                pausedCheckpointBanner(category: cat, checkpoint: checkpoint)
             }
             if let notice = recommendations.noticeMessage {
                 statusBanner(text: notice, isError: false) {
@@ -216,6 +219,48 @@ struct RecommendationHomeSection: View {
             RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .fill(ReadingTheme.surface)
                 .shadow(color: .black.opacity(0.04), radius: 8, y: 4)
+        }
+    }
+
+    private func pausedCheckpointBanner(category: RecommendationCategory, checkpoint: PendingVerificationCheckpoint) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "pause.circle.fill")
+                .foregroundStyle(Color.orange)
+                .font(.body)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("「\(category.title)」后台暂停（剩余 \(checkpoint.remainingCandidates.count) 本）")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(ReadingTheme.ink)
+                Text("已确认 \(checkpoint.verifiedSoFar) 本可读，点击可立即继续校验")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Button("继续") {
+                recommendations.resumeIfPausedForBackground(sources: sourceLibrary.sources)
+            }
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(ReadingTheme.onAccent)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(ReadingTheme.accentFill, in: Capsule())
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("recommend.resumeCheckpoint")
+            Button {
+                recommendations.discardPendingCheckpoint()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(4)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background {
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(ReadingTheme.surface)
         }
     }
 
@@ -492,6 +537,7 @@ struct RecommendationCategoryDetailView: View {
                             }
                             .buttonStyle(.plain)
                             .frame(maxWidth: .infinity, alignment: .leading)
+                            .accessibilityIdentifier(isFirst ? "recommend.book.0" : "recommend.book.\(item.id)")
 
                             VStack(spacing: 12) {
                                 Image(systemName: "chevron.right")

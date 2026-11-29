@@ -167,6 +167,57 @@ struct RecommendationViewModelTests {
         #expect(saved.books.count >= 1)
         #expect(saved.books.count < 4)
         #expect(vm.noticeMessage?.contains("已停止更新") == true)
+        #expect(store.loadCheckpoint() == nil)
+    }
+
+    @Test func backgroundPauseSavesCheckpointAndForegroundResumeCompletesRemainingWithoutRefetching() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("RecVMCheckpointTests-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = RecommendationSnapshotStore(directoryURL: dir)
+        let transport = SlowStreamingTransport()
+        let service = BookExploreService(transport: transport, networkPolicy: .init())
+        let aggregator = RecommendationAggregator(exploreService: service, maxConcurrent: 2, perSourceTimeout: 3, hardDeadline: 5)
+        let verifier = RecommendationSourceVerifier(
+            bookService: NetworkBookService(transport: transport, networkPolicy: .init(), timeoutCap: 4),
+            searchService: BookSearchService(transport: transport, networkPolicy: .init()),
+            maxConcurrent: 1,
+            maxPerHost: 1,
+            maxFallbackSearchSources: 0
+        )
+
+        var source = BookSource(bookSourceUrl: "https://stream.example", bookSourceName: "流式源")
+        source.enabled = true
+        source.enabledExplore = true
+        source.exploreUrl = "玄幻::/xuanhuan"
+        source.ruleExplore = .init(bookList: "$.books", name: "$.name", author: "$.author", bookUrl: "$.url")
+        source.ruleBookInfo = .init(name: "$.name", author: "$.author")
+        source.ruleToc = .init(chapterList: "$.chapters", chapterName: "$.title", chapterUrl: "$.url")
+
+        let vm = RecommendationViewModel(store: store, aggregator: aggregator, verifier: verifier)
+        vm.updateCategory(.xuanhuan, sources: [source])
+        try await waitUntil { (vm.snapshot(for: .xuanhuan)?.books.count ?? 0) >= 1 }
+
+        // Simulate iOS background task expiration before all 4 books finish
+        vm.pauseForBackgroundExpiration()
+        try await waitUntil { !vm.isUpdating }
+        let checkpoint = try #require(store.loadCheckpoint())
+        #expect(checkpoint.categoryID == RecommendationCategory.xuanhuan.id)
+        #expect(checkpoint.remainingCandidates.count >= 1)
+        #expect(await transport.exploreCallCount() == 1)
+
+        // Speed up remaining books and simulate returning to foreground on a fresh VM instance
+        await transport.setSlowDelayMilliseconds(10)
+        let resumedVM = RecommendationViewModel(store: store, aggregator: aggregator, verifier: verifier)
+        resumedVM.resumeIfPausedForBackground(sources: [source])
+        try await waitUntil { !resumedVM.isUpdating }
+
+        let finalSnap = try #require(store.loadSnapshot(categoryID: RecommendationCategory.xuanhuan.id))
+        #expect(finalSnap.books.count == 4)
+        #expect(store.loadCheckpoint() == nil)
+        // Stage 1 explore endpoint was NEVER refetched on resume
+        #expect(await transport.exploreCallCount() == 1)
     }
 
     @Test func resolvedOriginAndSourceHealthEnableInstantReopenAndDemoteBrokenSources() throws {
@@ -226,9 +277,12 @@ struct RecommendationViewModelTests {
             Issue.record("Expected healthy goodSource first for book2")
         }
 
-        // After cold reload (empty memory cache), book1 still opens goodSource directly from persisted resolvedOrigins
+        // After cold reload (empty memory cache), hasCachedResolution is honestly false (no fake 秒开),
+        // while openingPlan still routes directly to the persisted verified goodSource.
         let coldVM = RecommendationViewModel(store: store)
         coldVM.loadCachedIndexIfNeeded()
+        #expect(vm.hasCachedResolution(for: book1) == true)
+        #expect(coldVM.hasCachedResolution(for: book1) == false)
         switch coldVM.openingPlan(for: book1, in: [badSource, goodSource]) {
         case .direct(let search, let s, _):
             #expect(s.bookSourceUrl == goodSource.bookSourceUrl)
@@ -307,9 +361,16 @@ private actor CountingRecommendationTransport: HTTPTransport {
 }
 
 private actor SlowStreamingTransport: HTTPTransport {
+    private var exploreCalls = 0
+    private var slowDelayMs = 800
+
+    func exploreCallCount() -> Int { exploreCalls }
+    func setSlowDelayMilliseconds(_ ms: Int) { slowDelayMs = ms }
+
     func data(for request: URLRequest) async throws -> HTTPResponse {
         let urlStr = request.url?.absoluteString ?? ""
         if urlStr.contains("/xuanhuan") {
+            exploreCalls += 1
             let json = #"{"books":[{"name":"流书一","author":"甲","url":"/s/1"},{"name":"流书二","author":"乙","url":"/s/2"},{"name":"流书三","author":"丙","url":"/s/3"},{"name":"流书四","author":"丁","url":"/s/4"}]}"#
             return .init(data: Data(json.utf8), statusCode: 200, headers: [:], finalURL: request.url!)
         }
@@ -317,7 +378,7 @@ private actor SlowStreamingTransport: HTTPTransport {
             let json = #"{"name":"流书一","author":"甲","chapters":[{"title":"第一章","url":"/c/1"}]}"#
             return .init(data: Data(json.utf8), statusCode: 200, headers: [:], finalURL: request.url!)
         }
-        try await Task.sleep(for: .milliseconds(800))
+        try await Task.sleep(for: .milliseconds(slowDelayMs))
         let json = #"{"name":"流书慢","author":"乙","chapters":[{"title":"第一章","url":"/c/2"}]}"#
         return .init(data: Data(json.utf8), statusCode: 200, headers: [:], finalURL: request.url!)
     }

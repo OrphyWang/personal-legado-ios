@@ -194,7 +194,7 @@ final class BookDetailViewModel: ObservableObject {
                 diagnostics += detail.diagnostics
             }
             let oldBookURL = book.bookUrl
-            let toc = await updateCoordinator.refresh(book: book, source: source, persistDirectory: persistDirectory,
+            let toc = await updateCoordinator.refresh(book: book, source: source, maxPages: 60, persistDirectory: persistDirectory,
                                                       runPreUpdateScript: runPreUpdateScript ?? (searchBook == nil), isFromBookInfo: searchBook != nil)
             guard acceptsLoad(generation) else { return }
             if toc.refreshed, toc.book.bookUrl != oldBookURL, let commitPreparedUpdate,

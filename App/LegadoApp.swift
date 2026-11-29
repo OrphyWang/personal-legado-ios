@@ -3,6 +3,7 @@ import SwiftUI
 @main
 struct LegadoApp: App {
     @UIApplicationDelegateAdaptor(LegadoAppDelegate.self) private var appDelegate
+    @Environment(\.scenePhase) private var scenePhase
     @StateObject private var sourceLibrary: SourceLibraryModel
     @StateObject private var bookLibrary: BookLibraryModel
     @StateObject private var replaceRuleLibrary: ReplaceRuleLibraryModel
@@ -63,11 +64,15 @@ struct LegadoApp: App {
                             replaceRuleLibrary: replaceRuleLibrary,
                             rssLibrary: rssLibrary
                         )
+                        recommendations.resumeIfPausedForBackground(sources: sourceLibrary.sources)
                     }
                     if UserDefaults.standard.bool(forKey: "auto_refresh") {
                         await bookLibrary.checkForUpdates(sources: sourceLibrary.sources, onlyRead: UserDefaults.standard.bool(forKey: "onlyUpdateRead"))
                     }
                     await ruleSubscriptions.checkAutomaticUpdates(bookSources: sourceLibrary, rssSources: rssLibrary, replaceRules: replaceRuleLibrary)
+                }
+                .onChange(of: scenePhase) { newPhase in
+                    recommendations.handleScenePhaseChanged(newPhase, sources: sourceLibrary.sources)
                 }
                 .onOpenURL { url in
                     Task {

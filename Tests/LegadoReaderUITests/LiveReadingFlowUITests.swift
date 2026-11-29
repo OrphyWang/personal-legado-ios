@@ -267,6 +267,20 @@ final class LiveReadingFlowUITests: XCTestCase {
             Thread.sleep(forTimeInterval: 0.8)
             attach("06-recommend-category-updated")
 
+            // Tap the first verified recommendation book and assert BookDetailView opens with chapters READY immediately
+            let firstRecBook = app.buttons["recommend.book.0"]
+            if firstRecBook.waitForExistence(timeout: 5) {
+                firstRecBook.tap()
+                XCTAssertTrue(app.navigationBars["书籍详情"].waitForExistence(timeout: 10), "Expected BookDetailView for verified book")
+                let recStartBtn = app.buttons.matching(NSPredicate(format: "label IN %@", ["开始阅读", "继续阅读"])).firstMatch
+                waitUntil("Verified recommendation book opens ready to read", timeout: 15) {
+                    recStartBtn.exists && recStartBtn.isEnabled
+                }
+                attach("06a-recommend-verified-book-detail")
+                app.navigationBars["书籍详情"].buttons.element(boundBy: 0).tap()
+                XCTAssertTrue(app.navigationBars["武侠仙侠"].waitForExistence(timeout: 10))
+            }
+
             // Verify serializing / completed status filters work interactively
             app.buttons["recommend.filter.completed"].tap()
             Thread.sleep(forTimeInterval: 0.8)

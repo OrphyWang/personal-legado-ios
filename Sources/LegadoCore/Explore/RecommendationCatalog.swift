@@ -687,8 +687,31 @@ public struct RecommendationSnapshotStore: Sendable {
         directoryURL.appendingPathComponent("user_state.json")
     }
 
+    private var checkpointURL: URL {
+        directoryURL.appendingPathComponent("checkpoint.json")
+    }
+
     private func snapshotURL(for categoryID: String) -> URL {
         directoryURL.appendingPathComponent("\(categoryID).json")
+    }
+
+    public func loadCheckpoint() -> PendingVerificationCheckpoint? {
+        guard let data = try? Data(contentsOf: checkpointURL) else { return nil }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return try? decoder.decode(PendingVerificationCheckpoint.self, from: data)
+    }
+
+    public func saveCheckpoint(_ checkpoint: PendingVerificationCheckpoint) throws {
+        try FileManager.default.createDirectory(at: directoryURL, withIntermediateDirectories: true)
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let data = try encoder.encode(checkpoint)
+        try writeAtomically(data, to: checkpointURL)
+    }
+
+    public func clearCheckpoint() {
+        try? FileManager.default.removeItem(at: checkpointURL)
     }
 
     public func loadUserState() -> RecommendationUserState {
@@ -760,6 +783,55 @@ public struct RecommendationSnapshotStore: Sendable {
         } else {
             try FileManager.default.moveItem(at: temp, to: destination)
         }
+    }
+}
+
+public struct PendingVerificationCheckpoint: Codable, Equatable, Sendable {
+    public var categoryID: String
+    public var page: Int
+    public var isDigNextPage: Bool
+    public var remainingCategoryIDs: [String]
+    public var isUpdatingAll: Bool
+    public var allCategoriesCompleted: Int
+    public var allCategoriesTotal: Int
+    public var remainingCandidates: [RecommendedBook]
+    public var attemptedSourceCount: Int
+    public var succeededSourceCount: Int
+    public var totalCandidates: Int
+    public var verifiedSoFar: Int
+    public var discardedSoFar: Int
+    public var savedAt: Date
+
+    public init(
+        categoryID: String,
+        page: Int,
+        isDigNextPage: Bool,
+        remainingCategoryIDs: [String],
+        isUpdatingAll: Bool,
+        allCategoriesCompleted: Int,
+        allCategoriesTotal: Int,
+        remainingCandidates: [RecommendedBook],
+        attemptedSourceCount: Int,
+        succeededSourceCount: Int,
+        totalCandidates: Int,
+        verifiedSoFar: Int,
+        discardedSoFar: Int,
+        savedAt: Date = Date()
+    ) {
+        self.categoryID = categoryID
+        self.page = page
+        self.isDigNextPage = isDigNextPage
+        self.remainingCategoryIDs = remainingCategoryIDs
+        self.isUpdatingAll = isUpdatingAll
+        self.allCategoriesCompleted = allCategoriesCompleted
+        self.allCategoriesTotal = allCategoriesTotal
+        self.remainingCandidates = remainingCandidates
+        self.attemptedSourceCount = attemptedSourceCount
+        self.succeededSourceCount = succeededSourceCount
+        self.totalCandidates = totalCandidates
+        self.verifiedSoFar = verifiedSoFar
+        self.discardedSoFar = discardedSoFar
+        self.savedAt = savedAt
     }
 }
 
@@ -1954,18 +2026,22 @@ public struct RecommendationSourceVerifier: Sendable {
     private let probeHardDeadline: TimeInterval
     private let fallbackHardDeadline: TimeInterval
     private let cacheTTL: TimeInterval
+    private let fullTOCPreloadCount: Int
+    private let fastVerifyChapterLimit: Int
 
     public init(
-        bookService: NetworkBookService = .init(timeoutCap: 4.5),
+        bookService: NetworkBookService = .init(timeoutCap: 3.5),
         searchService: BookSearchService = .init(),
-        maxConcurrent: Int = 24,
-        maxPerHost: Int = 2,
-        maxConcurrentFallbackSearches: Int = 3,
-        maxKnownOriginsPerBook: Int = 4,
-        maxFallbackSearchSources: Int = 18,
-        probeHardDeadline: TimeInterval = 7.0,
-        fallbackHardDeadline: TimeInterval = 12.0,
-        cacheTTL: TimeInterval = 72 * 3600
+        maxConcurrent: Int = 40,
+        maxPerHost: Int = 3,
+        maxConcurrentFallbackSearches: Int = 6,
+        maxKnownOriginsPerBook: Int = 3,
+        maxFallbackSearchSources: Int = 10,
+        probeHardDeadline: TimeInterval = 5.0,
+        fallbackHardDeadline: TimeInterval = 6.0,
+        cacheTTL: TimeInterval = 72 * 3600,
+        fullTOCPreloadCount: Int = 60,
+        fastVerifyChapterLimit: Int = 5
     ) {
         self.bookService = bookService
         self.searchService = searchService
@@ -1977,6 +2053,15 @@ public struct RecommendationSourceVerifier: Sendable {
         self.probeHardDeadline = max(probeHardDeadline, 1.0)
         self.fallbackHardDeadline = max(fallbackHardDeadline, 2.0)
         self.cacheTTL = max(cacheTTL, 0)
+        self.fullTOCPreloadCount = max(fullTOCPreloadCount, 0)
+        self.fastVerifyChapterLimit = max(fastVerifyChapterLimit, 1)
+    }
+
+    public static func hasPaginatedTOC(_ source: BookSource) -> Bool {
+        guard let next = source.ruleToc?.nextTocUrl?.trimmingCharacters(in: .whitespacesAndNewlines) else {
+            return false
+        }
+        return !next.isEmpty
     }
 
     public func verifyBooksStream(
@@ -2002,6 +2087,7 @@ public struct RecommendationSourceVerifier: Sendable {
             limit: maxFallbackSearchSources,
             now: now
         )
+        let topPreloadIDs = Set(candidates.prefix(fullTOCPreloadCount).map(\.id))
         let ordered = Self.prioritizeCandidates(
             candidates,
             enabledByURL: enabledByURL,
@@ -2046,11 +2132,13 @@ public struct RecommendationSourceVerifier: Sendable {
                     func enqueueNext() {
                         guard !Task.isCancelled, nextIndex < total else { return }
                         let candidate = ordered[nextIndex]
+                        let preloadFullTOC = topPreloadIDs.contains(candidate.id)
                         nextIndex += 1
                         group.addTask {
                             if Task.isCancelled { return .cancelled }
                             return await verifier.verifySingleBook(
                                 candidate,
+                                preloadFullTOC: preloadFullTOC,
                                 enabledByURL: enabledByURL,
                                 resolvedOrigins: resolvedOrigins,
                                 sourceHealth: sourceHealth,
@@ -2117,6 +2205,7 @@ public struct RecommendationSourceVerifier: Sendable {
 
     private func verifySingleBook(
         _ book: RecommendedBook,
+        preloadFullTOC: Bool,
         enabledByURL: [String: BookSource],
         resolvedOrigins: [String: ResolvedBookOrigin],
         sourceHealth: [String: SourceHealthRecord],
@@ -2151,7 +2240,7 @@ public struct RecommendationSourceVerifier: Sendable {
             ))
         }
 
-        // 2. Try known real candidate origins ordered by live health + historical health + source order
+        // 2. Try known real candidate origins ordered by live health -> single-page TOC -> historical health -> source order
         var seenOriginURLs = Set<String>()
         let realOrigins = ([book.primaryOrigin] + book.candidateOrigins)
             .filter {
@@ -2163,6 +2252,9 @@ public struct RecommendationSourceVerifier: Sendable {
                 let ll = circuitBreaker.liveSuccessCount(lhs.sourceURL)
                 let rl = circuitBreaker.liveSuccessCount(rhs.sourceURL)
                 if (ll > 0) != (rl > 0) { return ll > 0 }
+                let lPaginated = enabledByURL[lhs.sourceURL].map(Self.hasPaginatedTOC) ?? true
+                let rPaginated = enabledByURL[rhs.sourceURL].map(Self.hasPaginatedTOC) ?? true
+                if lPaginated != rPaginated { return !lPaginated }
                 let lh = sourceHealth[lhs.sourceURL]?.priorityScore(now: now) ?? 0
                 let rh = sourceHealth[rhs.sourceURL]?.priorityScore(now: now) ?? 0
                 if lh != rh { return lh > rh }
@@ -2184,11 +2276,12 @@ public struct RecommendationSourceVerifier: Sendable {
             let report = await probeOriginWithLimiter(
                 searchBook: searchBook,
                 source: source,
+                preloadFullTOC: preloadFullTOC,
                 hostLimiter: hostLimiter
             )
             if Task.isCancelled { return .cancelled }
 
-            if let report, report.hasReadableChapters,
+            if let report, report.isUsable,
                !report.diagnostics.contains(where: { $0.code == "toc.cancelled" }) {
                 circuitBreaker.recordSuccess(source.bookSourceUrl)
                 let enriched = Self.enrichVerifiedBook(
@@ -2211,7 +2304,13 @@ public struct RecommendationSourceVerifier: Sendable {
             }
         }
 
-        // 3. Fast-search fallback pool with early-exit (bounded concurrency)
+        // 3. Fast-search fallback pool ONLY for high-value titles (Jinjiang-ranked or multi-source books).
+        // Single-source non-Jinjiang books whose sole source failed are discarded immediately to avoid stalling the queue.
+        let allowFallbackSearch = book.isJinjiangRanked || book.recommendCount >= 2
+        guard allowFallbackSearch else {
+            return Task.isCancelled ? .cancelled : .discarded(book.id, failedURLs)
+        }
+
         let remainingSearchSources = fastSearchPool.filter {
             !triedSources.contains($0.bookSourceUrl) && !circuitBreaker.isTripped($0.bookSourceUrl)
         }
@@ -2224,6 +2323,7 @@ public struct RecommendationSourceVerifier: Sendable {
             fallbackResult = try await fallbackLimiter.withPermit {
                 await searchFallbackWithDeadline(
                     book: book,
+                    preloadFullTOC: preloadFullTOC,
                     sources: remainingSearchSources,
                     enabledByURL: enabledByURL,
                     hostLimiter: hostLimiter,
@@ -2244,10 +2344,14 @@ public struct RecommendationSourceVerifier: Sendable {
     private func probeOriginWithLimiter(
         searchBook: SearchBook,
         source: BookSource,
+        preloadFullTOC: Bool,
         hostLimiter: HostConcurrencyLimiter
     ) async -> BookDetailAndChaptersReport? {
         let service = bookService
         let deadline = probeHardDeadline
+        let paginated = Self.hasPaginatedTOC(source)
+        let maxTocPages = paginated ? 2 : 1
+        let maxChapters: Int? = (preloadFullTOC && !paginated) ? nil : fastVerifyChapterLimit
         do {
             return try await hostLimiter.withPermit(for: searchBook.bookURL) {
                 await withTaskGroup(of: BookDetailAndChaptersReport?.self) { group in
@@ -2255,7 +2359,8 @@ public struct RecommendationSourceVerifier: Sendable {
                         await service.loadDetailAndChapters(
                             searchBook: searchBook,
                             source: source,
-                            maxTocPages: 1
+                            maxTocPages: maxTocPages,
+                            maxChaptersToParse: maxChapters
                         )
                     }
                     group.addTask {
@@ -2274,6 +2379,7 @@ public struct RecommendationSourceVerifier: Sendable {
 
     private func searchFallbackWithDeadline(
         book: RecommendedBook,
+        preloadFullTOC: Bool,
         sources: [BookSource],
         enabledByURL: [String: BookSource],
         hostLimiter: HostConcurrencyLimiter,
@@ -2284,6 +2390,7 @@ public struct RecommendationSourceVerifier: Sendable {
             group.addTask {
                 await searchFallbackFirstValid(
                     book: book,
+                    preloadFullTOC: preloadFullTOC,
                     sources: sources,
                     enabledByURL: enabledByURL,
                     hostLimiter: hostLimiter,
@@ -2302,6 +2409,7 @@ public struct RecommendationSourceVerifier: Sendable {
 
     private func searchFallbackFirstValid(
         book: RecommendedBook,
+        preloadFullTOC: Bool,
         sources: [BookSource],
         enabledByURL: [String: BookSource],
         hostLimiter: HostConcurrencyLimiter,
@@ -2348,11 +2456,12 @@ public struct RecommendationSourceVerifier: Sendable {
                 let report = await probeOriginWithLimiter(
                     searchBook: candidate,
                     source: source,
+                    preloadFullTOC: preloadFullTOC,
                     hostLimiter: hostLimiter
                 )
                 if Task.isCancelled { return nil }
 
-                if let report, report.hasReadableChapters,
+                if let report, report.isUsable,
                    !report.diagnostics.contains(where: { $0.code == "toc.cancelled" }) {
                     circuitBreaker.recordSuccess(source.bookSourceUrl)
                     let verifiedOrigin = RecommendationOrigin(
@@ -2458,6 +2567,9 @@ public struct RecommendationSourceVerifier: Sendable {
                 && $0.ruleToc?.chapterList?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
         }
         let sorted = searchable.sorted { lhs, rhs in
+            let lPaginated = Self.hasPaginatedTOC(lhs)
+            let rPaginated = Self.hasPaginatedTOC(rhs)
+            if lPaginated != rPaginated { return !lPaginated }
             let lh = sourceHealth[lhs.bookSourceUrl]?.priorityScore(now: now) ?? 0
             let rh = sourceHealth[rhs.bookSourceUrl]?.priorityScore(now: now) ?? 0
             if lh != rh { return lh > rh }

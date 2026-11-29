@@ -29,6 +29,14 @@ public struct BookDetailAndChaptersReport: Sendable {
         chapters.contains { !$0.isVolume }
     }
 
+    public var hasFatalError: Bool {
+        diagnostics.contains { $0.severity == .error && $0.code != "toc.page_limit" }
+    }
+
+    public var isUsable: Bool {
+        hasReadableChapters && !hasFatalError
+    }
+
     public init(
         book: Book,
         chapters: [BookChapter] = [],
@@ -250,7 +258,8 @@ public struct NetworkBookService: Sendable {
         response: HTTPResponse,
         book initialBook: Book,
         source: BookSource,
-        context: RuleExecutionContext = .init()
+        context: RuleExecutionContext = .init(),
+        lightweight: Bool = false
     ) async -> BookDetailReport {
         var book = initialBook
         guard let rules = source.ruleBookInfo else {
@@ -273,6 +282,35 @@ public struct NetworkBookService: Sendable {
             if let first = initial.values.first {
                 document = .init(value: first, baseURL: document.baseURL, isFragment: true)
             }
+        }
+
+        if lightweight {
+            if book.wordCount?.isEmpty != false, let wcRule = nonempty(rules.wordCount) {
+                let wordCount = await evaluate(wcRule, in: document, context: execution)
+                execution.variables = wordCount.variables
+                book.wordCount = nonempty(wordCount.joinedString) ?? book.wordCount
+                execution.book = book
+            }
+            if book.coverUrl?.isEmpty != false, let coverRule = nonempty(rules.coverUrl) {
+                let cover = await evaluate(coverRule, in: document, context: execution)
+                execution.variables = cover.variables
+                if let value = nonempty(cover.joinedString) { book.coverUrl = resolve(value, against: response.finalURL) }
+                execution.book = book
+            }
+            let toc = await evaluate(rules.tocUrl, in: document, context: execution)
+            execution.variables = toc.variables
+            let tocValue = document.isHTML ? toc.leadingString : toc.joinedString
+            let samePageRequest: String? = book.bookUrl.range(of: #",\s*(?=\{)"#, options: .regularExpression).flatMap { range in
+                let requestURL = URL(string: String(book.bookUrl[..<range.lowerBound]))
+                return requestURL == response.finalURL ? book.bookUrl : nil
+            }
+            book.tocUrl = nonempty(tocValue).map { resolve($0, against: response.finalURL) }
+                ?? nonempty(book.tocUrl)
+                ?? samePageRequest
+                ?? response.finalURL.absoluteString
+            book.variable = encodeVariables(execution.variables)
+            diagnostics += toc.diagnostics
+            return .init(book: book, diagnostics: diagnostics)
         }
 
         // Android treats canReName as an opt-in marker, not a boolean rule.
@@ -435,7 +473,8 @@ public struct NetworkBookService: Sendable {
     public func loadDetailAndChapters(
         searchBook: SearchBook,
         source: BookSource,
-        maxTocPages: Int = 1
+        maxTocPages: Int = 1,
+        maxChaptersToParse: Int? = nil
     ) async -> BookDetailAndChaptersReport {
         var book = Book(
             bookUrl: searchBook.bookURL,
@@ -464,7 +503,12 @@ public struct NetworkBookService: Sendable {
                     searchBook.bookURL, source: source, stage: .detail,
                     context: .init(variables: searchBook.variables, source: source, book: book)
                 )
-                let detail = await analyzeDetail(response: response, book: book, source: source)
+                let detail = await analyzeDetail(
+                    response: response,
+                    book: book,
+                    source: source,
+                    lightweight: maxChaptersToParse != nil
+                )
                 book = detail.book
                 diagnostics += detail.diagnostics
                 initialResponse = response
@@ -480,10 +524,13 @@ public struct NetworkBookService: Sendable {
             source: source,
             maxPages: maxTocPages,
             initialResponse: initialResponse,
-            initialRequestURL: initialRequestURL
+            initialRequestURL: initialRequestURL,
+            maxChaptersToParse: maxChaptersToParse
         )
         diagnostics += toc.diagnostics
-        let isComplete = !toc.diagnostics.contains(where: { $0.code == "toc.page_limit" })
+        let isComplete = maxChaptersToParse == nil
+            && !toc.diagnostics.contains(where: { $0.code == "toc.page_limit" })
+            && !toc.diagnostics.contains(where: { $0.severity == .error })
         return .init(book: book, chapters: toc.chapters, diagnostics: diagnostics, isCompleteTOC: isComplete)
     }
 
@@ -492,7 +539,14 @@ public struct NetworkBookService: Sendable {
         source: BookSource,
         maxPages: Int = 20
     ) async -> ChapterListReport {
-        await loadChapters(book: book, source: source, maxPages: maxPages, initialResponse: nil, initialRequestURL: nil)
+        await loadChapters(
+            book: book,
+            source: source,
+            maxPages: maxPages,
+            initialResponse: nil,
+            initialRequestURL: nil,
+            maxChaptersToParse: nil
+        )
     }
 
     private func loadChapters(
@@ -500,7 +554,8 @@ public struct NetworkBookService: Sendable {
         source: BookSource,
         maxPages: Int,
         initialResponse: HTTPResponse?,
-        initialRequestURL: String?
+        initialRequestURL: String?,
+        maxChaptersToParse: Int?
     ) async -> ChapterListReport {
         guard let rules = source.ruleToc,
               var listRule = nonempty(rules.chapterList) else {
@@ -559,7 +614,9 @@ public struct NetworkBookService: Sendable {
                 let list = await evaluate(listRule, in: document, listMode: true, context: pageContext)
                 diagnostics += list.diagnostics
                 pageContext.variables = list.variables
-                for item in list.listItems(rule: listRule) {
+                let items = list.listItems(rule: listRule)
+                var readableInPage = 0
+                for item in items {
                     try Task.checkCancellation()
                     let fragment = PageDocument(value: item, baseURL: document.baseURL, isFragment: true)
                     var itemContext = pageContext
@@ -574,6 +631,24 @@ public struct NetworkBookService: Sendable {
                     itemContext.variables = url.variables
                     chapter.url = (fragment.isHTML ? url.leadingString : url.joinedString) ?? ""
                     itemContext.chapter = chapter
+                    if let limit = maxChaptersToParse {
+                        let volume = await evaluate(rules.isVolume, in: fragment, context: itemContext)
+                        chapter.isVolume = truthy(volume.joinedString)
+                        if nonempty(chapter.url) == nil {
+                            chapter.url = chapter.isVolume ? "#volume-\(chapters.count)" : canonicalURL
+                        }
+                        diagnostics += [name, url, volume].flatMap(\.diagnostics)
+                        guard nonempty(chapter.title) != nil else { continue }
+                        chapter.url = resolve(chapter.url, against: response.finalURL)
+                        chapters.append(chapter)
+                        if !chapter.isVolume {
+                            readableInPage += 1
+                            if readableInPage >= limit {
+                                break
+                            }
+                        }
+                        continue
+                    }
                     let info = await evaluate(rules.updateTime, in: fragment, context: itemContext)
                     itemContext.variables = info.variables
                     let volume = await evaluate(rules.isVolume, in: fragment, context: itemContext)
@@ -600,7 +675,14 @@ public struct NetworkBookService: Sendable {
                 let next = await evaluate(rules.nextTocUrl, in: document, context: pageContext)
                 diagnostics += next.diagnostics
                 sharedContext.variables = next.variables
-                for value in next.strings where !value.isEmpty {
+                for rawValue in next.strings {
+                    let value = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let lower = value.lowercased()
+                    guard !value.isEmpty,
+                          lower != "undefined",
+                          lower != "null",
+                          lower != "nan",
+                          !lower.hasPrefix("javascript:") else { continue }
                     let absolute = resolve(value, against: response.finalURL)
                     if !requested.contains(absolute), !queue.contains(absolute) { queue.append(absolute) }
                 }
@@ -623,7 +705,7 @@ public struct NetworkBookService: Sendable {
         chapters = chapters.filter { unique.insert($0.url).inserted }
         if book.readConfig?.reverseToc != true { chapters.reverse() }
         for index in chapters.indices { chapters[index].index = index }
-        if let script = nonempty(rules.formatJs), !chapters.isEmpty {
+        if maxChaptersToParse == nil, let script = nonempty(rules.formatJs), !chapters.isEmpty {
             do {
                 let formatted = try await JavaScriptRuleEvaluator().formatChapterTitles(script: script, chapters: chapters)
                 chapters = formatted.chapters
