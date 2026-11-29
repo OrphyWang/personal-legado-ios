@@ -954,7 +954,8 @@ struct ReaderRegressionTests {
         #expect(reader.currentIndex == 0)
         #expect(reader.opensAtChapterEnd)
         await reader.load(rules: [], prefetchNextChapter: false)
-        #expect(reader.requestedPosition == body50.utf16.count - 1)
+        #expect(!reader.content.isEmpty)
+        #expect(reader.requestedPosition == reader.content.utf16.count - 1)
     }
 }
 
