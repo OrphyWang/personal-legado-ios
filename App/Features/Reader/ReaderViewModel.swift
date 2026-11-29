@@ -125,6 +125,7 @@ final class ReaderViewModel: ObservableObject {
         return result
     }
     @Published private(set) var requestedPosition: Int
+    @Published private(set) var opensAtChapterEnd = false
     @Published private(set) var loadedFromCache = false
     @Published private(set) var hasLoadedCurrentChapter = false
     @Published private(set) var previousTitle = ""
@@ -264,6 +265,7 @@ final class ReaderViewModel: ObservableObject {
         currentIndex = chapter.id
         title = chapter.title
         content = chapter.content
+        opensAtChapterEnd = false
         diagnostics = []
         hasLoadedCurrentChapter = true
         if chapter.error == nil { schedulePreload() }
@@ -287,6 +289,7 @@ final class ReaderViewModel: ObservableObject {
         chapters: [BookChapter],
         initialIndex: Int,
         source: BookSource,
+        restoresSavedPosition: Bool = true,
         service: any ChapterContentLoading = NetworkBookService(),
         cache: ChapterContentCache = .live(),
         settingsStore: ApplicationSettingsStore = .shared
@@ -300,7 +303,7 @@ final class ReaderViewModel: ObservableObject {
         localService = .init()
         chapterCache = cache
         contentCoordinator = .init(loader: service, cache: cache)
-        requestedPosition = resolvedIndex == book.durChapterIndex ? max(book.durChapterPos, 0) : 0
+        requestedPosition = restoresSavedPosition && resolvedIndex == book.durChapterIndex ? max(book.durChapterPos, 0) : 0
         title = chapters.indices.contains(resolvedIndex) ? chapters[resolvedIndex].title : book.name
     }
 
@@ -315,6 +318,7 @@ final class ReaderViewModel: ObservableObject {
         book: Book,
         chapters: [BookChapter],
         initialIndex: Int,
+        restoresSavedPosition: Bool = true,
         localService: LocalBookService = .init(),
         cache: ChapterContentCache = .live()
     ) {
@@ -327,7 +331,7 @@ final class ReaderViewModel: ObservableObject {
         self.localService = localService
         chapterCache = cache
         contentCoordinator = .init(cache: cache)
-        requestedPosition = resolvedIndex == book.durChapterIndex ? max(book.durChapterPos, 0) : 0
+        requestedPosition = restoresSavedPosition && resolvedIndex == book.durChapterIndex ? max(book.durChapterPos, 0) : 0
         title = chapters.indices.contains(resolvedIndex) ? chapters[resolvedIndex].title : book.name
     }
 
@@ -429,6 +433,12 @@ final class ReaderViewModel: ObservableObject {
     }
 
     private func display(_ processed: ContentProcessingReport, diagnostics sourceDiagnostics: [RuleDiagnostic], cached: Bool) {
+        let lastOffset = max(0, processed.content.utf16.count - 1)
+        if opensAtChapterEnd {
+            requestedPosition = lastOffset
+        } else if !processed.content.isEmpty {
+            requestedPosition = min(max(requestedPosition, 0), lastOffset)
+        }
         displayedChapterGeneration = chapterLoadGeneration
         loadedFromCache = cached
         title = processed.title
@@ -685,7 +695,10 @@ final class ReaderViewModel: ObservableObject {
         loadedFromCache = false
         hasLoadedCurrentChapter = false
         clearAdjacentChapters()
-        if let position { requestedPosition = max(position, 0) }
+        if let position {
+            opensAtChapterEnd = false
+            requestedPosition = max(position, 0)
+        }
         isLoading = false
         chapterLoadGeneration &+= 1
     }
@@ -721,6 +734,7 @@ final class ReaderViewModel: ObservableObject {
         title = continuationTitle.isEmpty ? chapters[value].title : continuationTitle
         content = continuationContent
         diagnostics = []
+        opensAtChapterEnd = false
         requestedPosition = max(position, 0)
         loadedFromCache = promotedContentResolved
         hasLoadedCurrentChapter = promotedContentResolved
@@ -747,6 +761,7 @@ final class ReaderViewModel: ObservableObject {
         title = previousTitle.isEmpty ? chapters[value].title : previousTitle
         content = previousContent
         diagnostics = []
+        opensAtChapterEnd = false
         requestedPosition = max(position, 0)
         loadedFromCache = promotedContentResolved
         hasLoadedCurrentChapter = promotedContentResolved
@@ -773,9 +788,11 @@ final class ReaderViewModel: ObservableObject {
         cancelPreload(keeping: reusable)
         let target = chapters[index]
         let prepared = preparedContent(for: target)
+        let wantsChapterEnd = position == Int.max
         currentIndex = index
         pendingSourceContent = nil
-        requestedPosition = max(position, 0)
+        opensAtChapterEnd = wantsChapterEnd
+        requestedPosition = wantsChapterEnd ? Int.max : max(position, 0)
         let keepWindow = prepared.map { prepared in
             scrollChapters.contains {
                 $0.id == index && $0.error == nil && $0.content == prepared.body.content && $0.title == prepared.body.title
@@ -787,7 +804,6 @@ final class ReaderViewModel: ObservableObject {
         chapterLoadGeneration &+= 1
         initialContentStamp = prepared?.stamp
         if let prepared {
-            requestedPosition = min(requestedPosition, max(0, prepared.body.content.utf16.count - 1))
             display(prepared.body, diagnostics: [], cached: true)
         } else {
             title = target.title

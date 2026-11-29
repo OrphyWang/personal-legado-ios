@@ -138,24 +138,26 @@ struct ReaderView: View {
         _model = StateObject(wrappedValue: model)
     }
 
-    init(book: Book, chapters: [BookChapter], initialIndex: Int, source: BookSource) {
+    init(book: Book, chapters: [BookChapter], initialIndex: Int, source: BookSource, restoresSavedPosition: Bool = true) {
         _pageAnimation = State(initialValue: book.readConfig?.pageAnim.flatMap { $0 >= 0 ? $0 : nil }
             ?? Self.globalPageAnimation())
         _model = StateObject(wrappedValue: ReaderViewModel(
             book: book,
             chapters: chapters,
             initialIndex: initialIndex,
-            source: source
+            source: source,
+            restoresSavedPosition: restoresSavedPosition
         ))
     }
 
-    init(book: Book, chapters: [BookChapter], initialIndex: Int) {
+    init(book: Book, chapters: [BookChapter], initialIndex: Int, restoresSavedPosition: Bool = true) {
         _pageAnimation = State(initialValue: book.readConfig?.pageAnim.flatMap { $0 >= 0 ? $0 : nil }
             ?? Self.globalPageAnimation())
         _model = StateObject(wrappedValue: ReaderViewModel(
             book: book,
             chapters: chapters,
-            initialIndex: initialIndex
+            initialIndex: initialIndex,
+            restoresSavedPosition: restoresSavedPosition
         ))
     }
 
@@ -358,7 +360,9 @@ struct ReaderView: View {
             guard !Task.isCancelled else { return }
             readerJumpPosition = nil
             readerPageRanges = []
-            if needsInitialPosition { readerPosition = model.requestedPosition }
+            if needsInitialPosition && !model.opensAtChapterEnd {
+                readerPosition = model.requestedPosition
+            }
             await model.load(rules: model.usesReplaceRules ? replaceRules.rules : [])
             guard !Task.isCancelled else { return }
             if needsInitialPosition {
@@ -635,10 +639,11 @@ struct ReaderView: View {
                 .foregroundStyle(foregroundColor)
             }
         } else if pageAnimation == 3 {
+            let expectedRevision = model.scrollRevision
             ReaderScrollView(
                 configuration: readerTextConfiguration,
                 chapters: model.visibleScrollChapters,
-                resetID: model.scrollRevision,
+                resetID: expectedRevision,
                 activeIndex: model.currentIndex,
                 loadingAhead: model.isLoadingScrollAhead,
                 loadingBehind: model.isLoadingScrollBehind,
@@ -646,6 +651,7 @@ struct ReaderView: View {
                     Task { await model.extendContinuousReading(direction: direction, rules: model.usesReplaceRules ? replaceRules.rules : []) }
                 },
                 onPositionChanged: { index, position in
+                    guard expectedRevision == model.scrollRevision else { return }
                     if index != model.currentIndex {
                         saveProgress(immediate: true)
                         model.updateContinuousPosition(chapter: index)
@@ -699,7 +705,7 @@ struct ReaderView: View {
             clickActions: clickActions,
             backgroundColor: activeBackgroundImage == nil ? resolvedStyle.background : .clear,
             foregroundColor: resolvedStyle.foreground,
-            requestedPosition: pageAnimation == 3 ? readerPosition : model.requestedPosition,
+            requestedPosition: model.requestedPosition,
             jumpPosition: readerJumpPosition,
             renderRevision: readerRenderRevision,
             readerPosition: $readerPosition,
@@ -740,7 +746,7 @@ struct ReaderView: View {
                 saveProgress(immediate: true)
                 readerJumpPosition = nil
                 model.goPrevious(position: Int.max)
-                if model.hasLoadedCurrentChapter { readerPosition = max(0, model.content.utf16.count - 1) }
+                if model.hasLoadedCurrentChapter { readerPosition = model.requestedPosition }
             },
             onEnteredPrevious: { position in
                 guard pageAnimation == 3, model.canGoPrevious, model.hasPreviousWindow else { return }
@@ -761,7 +767,8 @@ struct ReaderView: View {
             onPageChanged: pageDidChange,
             onTapAction: handleTapAction,
             holdsDisplayedPage: waitingForChapter,
-            chapterGeneration: model.displayedChapterGeneration
+            chapterGeneration: model.displayedChapterGeneration,
+            opensAtChapterEnd: model.opensAtChapterEnd
         )
     }
 

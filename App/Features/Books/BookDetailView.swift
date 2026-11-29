@@ -406,8 +406,9 @@ struct BookDetailView: View {
                             ReaderView(
                                 book: model.book,
                                 chapters: model.chapters,
-                                initialIndex: chapter.index,
-                                source: model.source
+                                initialIndex: model.chapters.firstIndex(of: chapter) ?? chapter.index,
+                                source: model.source,
+                                restoresSavedPosition: false
                             )
                         } label: {
                             HStack(spacing: 12) {
@@ -479,7 +480,13 @@ private struct BookTableOfContentsView: View {
                 get: { selectedChapter != nil }, set: { if !$0 { selectedChapter = nil } }
             )) {
                 if let chapter = selectedChapter {
-                    ReaderView(book: book, chapters: chapters, initialIndex: chapter.index, source: source)
+                    ReaderView(
+                        book: book,
+                        chapters: chapters,
+                        initialIndex: chapters.firstIndex(of: chapter) ?? chapter.index,
+                        source: source,
+                        restoresSavedPosition: false
+                    )
                 }
             }
             .searchable(text: $searchText, prompt: "搜索目录")

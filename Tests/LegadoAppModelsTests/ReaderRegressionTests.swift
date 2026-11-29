@@ -848,6 +848,114 @@ struct ReaderRegressionTests {
         #expect(model.scrollChapters.isEmpty)
         #expect(!model.isLoadingScrollAhead)
     }
+
+    @Test func turningBackwardToPreviousChapterOpensAtChapterEndAndClampsAfterAsyncAndPreparedLoads() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let cache = ChapterContentCache(directory: dir)
+        let source = BookSource(bookSourceUrl: "https://paging.test", bookSourceName: "翻页源")
+        let book = Book(bookUrl: "https://paging.test/book", name: "测试书", origin: source.id)
+        let chapters = (0..<55).map {
+            BookChapter(url: "c\($0)", title: "第\($0 + 1)章", bookUrl: book.bookUrl, index: $0)
+        }
+        let ch50Text = String(repeating: "第五十章正文内容，用来验证回到上一章末页。", count: 20)
+        let ch51Text = String(repeating: "第五十一章正文内容，用来验证跨章翻页。", count: 20)
+        try await cache.save(.init(bookURL: book.bookUrl, chapterURL: chapters[49].url, content: ch50Text, sourceID: source.id))
+        try await cache.save(.init(bookURL: book.bookUrl, chapterURL: chapters[50].url, content: ch51Text, sourceID: source.id))
+
+        let reader = ReaderViewModel(book: book, chapters: chapters, initialIndex: 50, source: source,
+                                     service: CacheRegressionSource(), cache: cache)
+        defer { reader.stopBackgroundReading() }
+
+        // Open Chapter 51 (index 50) directly so Chapter 50 (index 49) is NOT yet in RAM preparedChapters.
+        await reader.load(rules: [], prefetchNextChapter: false)
+        #expect(reader.currentIndex == 50)
+        #expect(!reader.opensAtChapterEnd)
+
+        // Flip backward from Ch.51 page 1 -> Ch.50 (async disk-cache load).
+        reader.goPrevious(position: Int.max)
+        #expect(reader.currentIndex == 49)
+        #expect(reader.opensAtChapterEnd)
+        await reader.load(rules: [], prefetchNextChapter: false)
+        #expect(reader.hasLoadedCurrentChapter)
+        #expect(reader.opensAtChapterEnd)
+        #expect(reader.requestedPosition == ch50Text.utf16.count - 1)
+
+        // Flip forward to Ch.51 -> must reset opensAtChapterEnd and open at page 1 (position 0).
+        reader.goNext()
+        #expect(reader.currentIndex == 50)
+        #expect(!reader.opensAtChapterEnd)
+        #expect(reader.requestedPosition == 0)
+        await reader.load(rules: [], prefetchNextChapter: false)
+        #expect(reader.requestedPosition == 0)
+
+        // Flip backward again while Ch.50 IS already in preparedChapters -> instant open at chapter end.
+        reader.goPrevious(position: Int.max)
+        #expect(reader.currentIndex == 49)
+        #expect(reader.hasLoadedCurrentChapter)
+        #expect(reader.opensAtChapterEnd)
+        #expect(reader.requestedPosition == ch50Text.utf16.count - 1)
+
+        // Jump to Ch.50 via TOC selection from Ch.51 -> must open at page 1 (position 0), NOT chapter end.
+        reader.goNext()
+        reader.select(index: 49, position: 0)
+        #expect(reader.currentIndex == 49)
+        #expect(!reader.opensAtChapterEnd)
+        #expect(reader.requestedPosition == 0)
+    }
+
+    @Test func explicitChapterSelectionStartsAtFirstPageEvenWhenMatchingSavedProgress() {
+        let source = BookSource(bookSourceUrl: "https://toc.test", bookSourceName: "目录源")
+        var book = Book(bookUrl: "https://toc.test/book", name: "目录测试", origin: source.id)
+        book.durChapterIndex = 49
+        book.durChapterPos = 1850
+        let chapters = (0..<60).map {
+            BookChapter(url: "c\($0)", title: "第\($0 + 1)章", bookUrl: book.bookUrl, index: $0)
+        }
+
+        let resumed = ReaderViewModel(book: book, chapters: chapters, initialIndex: 49, source: source, restoresSavedPosition: true)
+        #expect(resumed.currentIndex == 49)
+        #expect(resumed.requestedPosition == 1850)
+        #expect(!resumed.opensAtChapterEnd)
+
+        let explicitOnline = ReaderViewModel(book: book, chapters: chapters, initialIndex: 49, source: source, restoresSavedPosition: false)
+        #expect(explicitOnline.currentIndex == 49)
+        #expect(explicitOnline.requestedPosition == 0)
+        #expect(!explicitOnline.opensAtChapterEnd)
+
+        let explicitLocal = ReaderViewModel(book: book, chapters: chapters, initialIndex: 49, restoresSavedPosition: false)
+        #expect(explicitLocal.currentIndex == 49)
+        #expect(explicitLocal.requestedPosition == 0)
+        #expect(!explicitLocal.opensAtChapterEnd)
+    }
+
+    @Test func turningBackwardAcrossVolumeHeadingTargetsPreviousReadableChapterEnd() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let cache = ChapterContentCache(directory: dir)
+        let source = BookSource(bookSourceUrl: "https://vol.test", bookSourceName: "分卷源")
+        let book = Book(bookUrl: "https://vol.test/book", name: "分卷书", origin: source.id)
+        var ch50 = BookChapter(url: "c50", title: "第50章", bookUrl: book.bookUrl, index: 0)
+        var vol = BookChapter(url: "vol2", title: "第二卷", bookUrl: book.bookUrl, index: 1)
+        vol.isVolume = true
+        let ch51 = BookChapter(url: "c51", title: "第51章", bookUrl: book.bookUrl, index: 2)
+        ch50.isVolume = false
+        let chapters = [ch50, vol, ch51]
+        let body50 = "第50章完整正文内容"
+        let body51 = "第51章完整正文内容"
+        try await cache.save(.init(bookURL: book.bookUrl, chapterURL: "c50", content: body50, sourceID: source.id))
+        try await cache.save(.init(bookURL: book.bookUrl, chapterURL: "c51", content: body51, sourceID: source.id))
+
+        let reader = ReaderViewModel(book: book, chapters: chapters, initialIndex: 2, source: source,
+                                     service: CacheRegressionSource(), cache: cache)
+        defer { reader.stopBackgroundReading() }
+        await reader.load(rules: [], prefetchNextChapter: false)
+        reader.goPrevious(position: Int.max)
+        #expect(reader.currentIndex == 0)
+        #expect(reader.opensAtChapterEnd)
+        await reader.load(rules: [], prefetchNextChapter: false)
+        #expect(reader.requestedPosition == body50.utf16.count - 1)
+    }
 }
 
 private actor ResegmentationReaderLoader: ChapterContentLoading {

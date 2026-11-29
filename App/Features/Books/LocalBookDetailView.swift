@@ -75,7 +75,12 @@ struct LocalBookDetailView: View {
                             ForEach(model.chapters.prefix(8)) { chapter in
                                 Divider()
                                 NavigationLink {
-                                    ReaderView(book: book, chapters: model.chapters, initialIndex: chapter.index)
+                                    ReaderView(
+                                        book: book,
+                                        chapters: model.chapters,
+                                        initialIndex: model.chapters.firstIndex(of: chapter) ?? chapter.index,
+                                        restoresSavedPosition: false
+                                    )
                                 } label: {
                                     HStack(spacing: 12) {
                                         Text(String(format: "%02d", chapter.index + 1))
@@ -147,7 +152,12 @@ private struct LocalBookTableOfContentsView: View {
         ReadingNavigationStack {
             List(displayed) { chapter in
                 NavigationLink {
-                    ReaderView(book: book, chapters: chapters, initialIndex: chapter.index)
+                    ReaderView(
+                        book: book,
+                        chapters: chapters,
+                        initialIndex: chapters.firstIndex(of: chapter) ?? chapter.index,
+                        restoresSavedPosition: false
+                    )
                 } label: {
                     HStack {
                         Text("\(chapter.index + 1)").font(.caption.monospacedDigit()).foregroundStyle(.secondary).frame(width: 42, alignment: .trailing)
