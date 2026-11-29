@@ -58,6 +58,7 @@ struct RecommendationHomeSection: View {
                                         category: category,
                                         meta: recommendations.meta(for: category),
                                         availableSourceCount: sourceCount,
+                                        hasSourceCountsReady: recommendations.hasSourceCountsReady,
                                         isUpdatingThis: isUpdatingThis
                                     )
                                 }
@@ -81,8 +82,8 @@ struct RecommendationHomeSection: View {
                                         )
                                 }
                                 .buttonStyle(.plain)
-                                .disabled(!isUpdatingThis && (sourceCount == 0 || recommendations.isUpdating))
-                                .opacity((!isUpdatingThis && (sourceCount == 0 || recommendations.isUpdating)) ? 0.35 : 1)
+                                .disabled(!isUpdatingThis && (recommendations.isUpdating || (recommendations.hasSourceCountsReady && sourceCount == 0 && OfficialRankingPlatform.supportedPlatforms(for: category).isEmpty)))
+                                .opacity((!isUpdatingThis && (recommendations.isUpdating || (recommendations.hasSourceCountsReady && sourceCount == 0 && OfficialRankingPlatform.supportedPlatforms(for: category).isEmpty))) ? 0.35 : 1)
                                 .padding(9)
                                 .accessibilityLabel(isUpdatingThis ? "停止更新\(category.title)" : "更新\(category.title)")
                                 .accessibilityIdentifier(isUpdatingThis ? "recommend.stopCard.\(category.id)" : "recommend.updateCard.\(category.id)")
@@ -93,7 +94,7 @@ struct RecommendationHomeSection: View {
             }
         }
         .task {
-            recommendations.loadCachedIndexIfNeeded()
+            await recommendations.prewarmAsync(sources: sourceLibrary.sources)
         }
     }
 
@@ -229,10 +230,14 @@ struct RecommendationHomeSection: View {
                 .foregroundStyle(Color.orange)
                 .font(.body)
             VStack(alignment: .leading, spacing: 2) {
-                Text("「\(category.title)」后台暂停（剩余 \(checkpoint.remainingCandidates.count) 本）")
+                Text(checkpoint.needsRefetchCurrentCategory
+                     ? "「\(category.title)」后台暂停（待续拉书单）"
+                     : "「\(category.title)」后台暂停（剩余 \(checkpoint.remainingCandidates.count) 本）")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(ReadingTheme.ink)
-                Text("已确认 \(checkpoint.verifiedSoFar) 本可读，点击可立即继续校验")
+                Text(checkpoint.needsRefetchCurrentCategory
+                     ? "已保留队列位置，点击可立即继续拉取并校验"
+                     : "已确认 \(checkpoint.verifiedSoFar) 本可读，点击可立即继续校验")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }
@@ -307,6 +312,7 @@ private struct RecommendationCategoryCard: View {
     let category: RecommendationCategory
     let meta: RecommendationCategoryMeta?
     let availableSourceCount: Int
+    var hasSourceCountsReady = true
     let isUpdatingThis: Bool
 
     var body: some View {
@@ -323,7 +329,14 @@ private struct RecommendationCategoryCard: View {
                         .foregroundStyle(ReadingTheme.ink)
                         .lineLimit(1)
                     let badgeSummary = OfficialRankingPlatform.cardBadgeSummary(for: category)
-                    Text(badgeSummary.map { "\(availableSourceCount) 源 · \($0)" } ?? "\(availableSourceCount) 源支持")
+                    let countSubtitle: String = if !hasSourceCountsReady && availableSourceCount == 0 {
+                        badgeSummary ?? "多源聚合"
+                    } else if let badgeSummary {
+                        "\(availableSourceCount) 源 · \(badgeSummary)"
+                    } else {
+                        "\(availableSourceCount) 源支持"
+                    }
+                    Text(countSubtitle)
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)

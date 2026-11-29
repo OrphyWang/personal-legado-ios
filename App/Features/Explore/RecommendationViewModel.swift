@@ -3,16 +3,24 @@ import SwiftUI
 #if canImport(UIKit)
 import UIKit
 #endif
+#if os(iOS) && canImport(BackgroundTasks)
+import BackgroundTasks
+#endif
 #if SWIFT_PACKAGE
 import LegadoCore
 #endif
 
 @MainActor
 final class RecommendationViewModel: ObservableObject {
+    static let backgroundProcessingTaskIdentifier = "com.personal.legado.recommendation.sync"
+
     @Published private(set) var index: RecommendationIndex = .init()
     @Published private(set) var snapshots: [String: RecommendationCategorySnapshot] = [:]
     @Published private(set) var userState: RecommendationUserState = .init()
     @Published private(set) var pendingCheckpoint: PendingVerificationCheckpoint?
+    @Published private(set) var hasSourceCountsReady = false
+    @Published private(set) var cachedSourceCounts: [String: Int] = [:]
+    @Published private(set) var cachedPaginatedSourceCounts: [String: Int] = [:]
     @Published private(set) var activeCategoryID: String?
     @Published private(set) var activeFetchPage = 1
     @Published private(set) var updatePhase: RecommendationUpdatePhase = .idle
@@ -71,17 +79,33 @@ final class RecommendationViewModel: ObservableObject {
         var remainingByID: [String: RecommendedBook]
     }
 
+    private struct ActiveFetchContext {
+        let categoryID: String
+        let page: Int
+        let isDigNextPage: Bool
+        let remainingCategoryIDs: [String]
+        let isUpdatingAll: Bool
+        let allCategoriesCompleted: Int
+        let allCategoriesTotal: Int
+    }
+
     private let store: RecommendationSnapshotStore
     private let aggregator: RecommendationAggregator
     private let verifier: RecommendationSourceVerifier
     private var updateTask: Task<Void, Never>?
     private var activeRunID: UUID?
     private var isPausingForBackground = false
+    private var isInBackground = false
+    private var backgroundEntryVerifiedCount = 0
+    private var activeFetchContext: ActiveFetchContext?
     private var activeCheckpointContext: ActiveCheckpointContext?
+    private var activeFlushBeforePause: (@MainActor () -> Void)?
+    private var activeBackgroundTaskCompletion: (@MainActor (Bool) -> Void)?
     private var hasLoadedIndex = false
     private var cachedSourceSignature = ""
-    private var cachedSourceCounts: [String: Int] = [:]
-    private var cachedPaginatedSourceCounts: [String: Int] = [:]
+    private var pendingSourceSignature = ""
+    private var sourceCountRefreshTask: Task<Void, Never>?
+    private var prewarmTask: Task<Void, Never>?
     private var sessionResolvedCache: [String: CachedResolvedBook] = [:]
     private let maxSessionResolvedCache = 250
 
@@ -120,6 +144,8 @@ final class RecommendationViewModel: ObservableObject {
 
     deinit {
         updateTask?.cancel()
+        sourceCountRefreshTask?.cancel()
+        prewarmTask?.cancel()
     }
 
     /// Reads cached recommendation index, preferences, and any pending background checkpoint from disk only. Never triggers network requests.
@@ -135,6 +161,51 @@ final class RecommendationViewModel: ObservableObject {
                 store.clearCheckpoint()
             }
         }
+    }
+
+    /// Asynchronously pre-loads disk cache and computes single-pass source counts off the main thread
+    /// so tapping the Explore tab renders instantaneously with zero frame drops.
+    func prewarmAsync(sources: [BookSource]) async {
+        if !hasLoadedIndex {
+            let localStore = store
+            let loaded = await Task.detached(priority: .userInitiated) {
+                let loadedIndex = localStore.loadIndex()
+                let loadedState = localStore.loadUserState()
+                let loadedCheckpoint = localStore.loadCheckpoint()
+                return (loadedIndex, loadedState, loadedCheckpoint)
+            }.value
+            if !hasLoadedIndex {
+                hasLoadedIndex = true
+                index = loaded.0
+                userState = loaded.1
+                if let savedCheckpoint = loaded.2 {
+                    if Date().timeIntervalSince(savedCheckpoint.savedAt) < 24 * 3600 {
+                        pendingCheckpoint = savedCheckpoint
+                    } else {
+                        store.clearCheckpoint()
+                    }
+                }
+            }
+        }
+
+        let signature = Self.makeSourceSignature(for: sources)
+        guard signature != cachedSourceSignature else {
+            if !hasSourceCountsReady {
+                hasSourceCountsReady = true
+            }
+            return
+        }
+        pendingSourceSignature = signature
+        let snapshotSources = sources
+        let summary = await Task.detached(priority: .userInitiated) {
+            RecommendationTaxonomy.sourceSummary(from: snapshotSources)
+        }.value
+        guard pendingSourceSignature == signature || cachedSourceSignature != signature else { return }
+        cachedSourceSignature = signature
+        pendingSourceSignature = ""
+        cachedSourceCounts = summary.counts
+        cachedPaginatedSourceCounts = summary.paginatedCounts
+        hasSourceCountsReady = true
     }
 
     /// Reads a cached category snapshot from disk only. Never triggers network requests.
@@ -153,13 +224,15 @@ final class RecommendationViewModel: ObservableObject {
         index.categories[category.id]
     }
 
+    /// Pure O(1) lookup safe to call inside SwiftUI `body`; triggers off-main-thread refresh if stale.
     func sourceCount(for category: RecommendationCategory, in sources: [BookSource]) -> Int {
-        refreshSourceCountCacheIfNeeded(for: sources)
+        scheduleSourceCountRefreshIfNeeded(for: sources)
         return cachedSourceCounts[category.id] ?? 0
     }
 
+    /// Pure O(1) lookup safe to call inside SwiftUI `body`; triggers off-main-thread refresh if stale.
     func paginatedSourceCount(for category: RecommendationCategory, in sources: [BookSource]) -> Int {
-        refreshSourceCountCacheIfNeeded(for: sources)
+        scheduleSourceCountRefreshIfNeeded(for: sources)
         return cachedPaginatedSourceCounts[category.id] ?? 0
     }
 
@@ -178,7 +251,9 @@ final class RecommendationViewModel: ObservableObject {
         progressTotal = sourceCount(for: category, in: sources)
         progressSucceeded = 0
         resetVerificationCounters()
-        beginBackgroundLease()
+        if isInBackground {
+            beginFreshBackgroundLease()
+        }
 
         updateTask = Task { [weak self] in
             guard let self else { return }
@@ -238,7 +313,9 @@ final class RecommendationViewModel: ObservableObject {
         progressTotal = paginatedCount > 0 ? paginatedCount : sourceCount(for: category, in: sources)
         progressSucceeded = 0
         resetVerificationCounters()
-        beginBackgroundLease()
+        if isInBackground {
+            beginFreshBackgroundLease()
+        }
 
         updateTask = Task { [weak self] in
             guard let self else { return }
@@ -291,7 +368,9 @@ final class RecommendationViewModel: ObservableObject {
         updatePhase = .fetchingSources
         allCategoriesCompleted = 0
         allCategoriesTotal = categories.count
-        beginBackgroundLease()
+        if isInBackground {
+            beginFreshBackgroundLease()
+        }
 
         updateTask = Task { [weak self] in
             guard let self else { return }
@@ -357,82 +436,129 @@ final class RecommendationViewModel: ObservableObject {
     func handleScenePhaseChanged(_ phase: ScenePhase, sources: [BookSource]) {
         switch phase {
         case .active:
+            isInBackground = false
+            endBackgroundLease()
+            cancelScheduledBackgroundProcessing()
             resumeIfPausedForBackground(sources: sources)
         case .background:
+            isInBackground = true
+            backgroundEntryVerifiedCount = verifyPassed
             if isUpdating {
-                beginBackgroundLease()
+                beginFreshBackgroundLease()
+                persistRollingCheckpointIfActive()
+                scheduleBackgroundProcessingIfNeeded()
+            } else if pendingCheckpoint != nil || store.loadCheckpoint() != nil {
+                scheduleBackgroundProcessingIfNeeded()
             }
         default:
             break
         }
     }
 
+    /// Invoked by iOS `BGProcessingTask` when the OS grants a background execution window.
+    func handleBackgroundProcessingTask(
+        sources: [BookSource],
+        onCompleted: @escaping @MainActor (Bool) -> Void
+    ) {
+        isInBackground = true
+        backgroundEntryVerifiedCount = verifyPassed
+        loadCachedIndexIfNeeded()
+        guard !isUpdating else {
+            activeBackgroundTaskCompletion = onCompleted
+            return
+        }
+        guard !sources.isEmpty, (pendingCheckpoint ?? store.loadCheckpoint()) != nil else {
+            onCompleted(true)
+            return
+        }
+        resumeIfPausedForBackground(
+            sources: sources,
+            triggeredByBackgroundTask: true,
+            onBackgroundTaskFinished: onCompleted
+        )
+    }
+
     /// Called by iOS right before suspending the app after background grace time expires,
-    /// saving the exact remaining candidate queue without failing in-flight sources.
+    /// synchronously flushing all verified books and saving the exact remaining queue (both Stage 1 & Stage 2).
     func pauseForBackgroundExpiration() {
         guard isUpdating, !isPausingForBackground else {
+            finishBackgroundTaskCompletionIfNeeded(success: true)
             endBackgroundLease()
             return
         }
         isPausingForBackground = true
 
-        if let ctx = activeCheckpointContext {
-            let remaining = ctx.remainingOrder.compactMap { ctx.remainingByID[$0] }
-            if !remaining.isEmpty || !ctx.remainingCategoryIDs.isEmpty {
-                let checkpoint = PendingVerificationCheckpoint(
-                    categoryID: ctx.categoryID,
-                    page: ctx.page,
-                    isDigNextPage: ctx.isDigNextPage,
-                    remainingCategoryIDs: ctx.remainingCategoryIDs,
-                    isUpdatingAll: ctx.isUpdatingAll,
-                    allCategoriesCompleted: ctx.allCategoriesCompleted,
-                    allCategoriesTotal: ctx.allCategoriesTotal,
-                    remainingCandidates: remaining,
-                    attemptedSourceCount: ctx.attemptedSourceCount,
-                    succeededSourceCount: ctx.succeededSourceCount,
-                    totalCandidates: ctx.totalCandidates,
-                    verifiedSoFar: ctx.verifiedSoFar,
-                    discardedSoFar: ctx.discardedSoFar,
-                    savedAt: Date()
-                )
-                pendingCheckpoint = checkpoint
-                try? store.saveCheckpoint(checkpoint)
-                noticeMessage = "已切到后台并自动暂停（剩余 \(remaining.count) 本），回到应用后将自动续验"
+        // Flush every verified book & source health record to disk BEFORE saving checkpoint or releasing OS lease.
+        activeFlushBeforePause?()
+
+        let bgDelta = max(verifyPassed - backgroundEntryVerifiedCount, 0)
+        if let checkpoint = buildCurrentCheckpoint(backgroundVerifiedDelta: bgDelta) {
+            pendingCheckpoint = checkpoint
+            try? store.saveCheckpoint(checkpoint)
+            if checkpoint.needsRefetchCurrentCategory {
+                noticeMessage = "后台更新已自动暂停，回到应用后将继续拉取并校验"
+            } else if bgDelta > 0 {
+                noticeMessage = "后台已续跑并保存 \(bgDelta) 本，暂停待续（剩余 \(checkpoint.remainingCandidates.count) 本）"
+            } else {
+                noticeMessage = "已切到后台并自动暂停（剩余 \(checkpoint.remainingCandidates.count) 本），回到应用后将自动续验"
             }
+            scheduleBackgroundProcessingIfNeeded()
         }
 
         updateTask?.cancel()
+        finishBackgroundTaskCompletionIfNeeded(success: true)
         endBackgroundLease()
     }
 
-    func resumeIfPausedForBackground(sources: [BookSource]) {
+    func resumeIfPausedForBackground(
+        sources: [BookSource],
+        triggeredByBackgroundTask: Bool = false,
+        onBackgroundTaskFinished: (@MainActor (Bool) -> Void)? = nil
+    ) {
         loadCachedIndexIfNeeded()
-        guard !isUpdating, !sources.isEmpty else { return }
-        guard let checkpoint = pendingCheckpoint ?? store.loadCheckpoint() else { return }
+        guard !isUpdating, !sources.isEmpty else {
+            onBackgroundTaskFinished?(true)
+            return
+        }
+        guard let checkpoint = pendingCheckpoint ?? store.loadCheckpoint() else {
+            onBackgroundTaskFinished?(true)
+            return
+        }
         guard Date().timeIntervalSince(checkpoint.savedAt) < 24 * 3600 else {
             discardPendingCheckpoint()
+            onBackgroundTaskFinished?(true)
             return
         }
         guard let category = RecommendationCategory.category(id: checkpoint.categoryID) else {
             discardPendingCheckpoint()
+            onBackgroundTaskFinished?(true)
             return
         }
 
         pendingCheckpoint = nil
         store.clearCheckpoint()
         loadCachedSnapshot(for: category)
-        noticeMessage = "已回到前台，自动继续校验「\(category.title)」剩余 \(checkpoint.remainingCandidates.count) 本…"
+        if !triggeredByBackgroundTask {
+            if checkpoint.needsRefetchCurrentCategory {
+                noticeMessage = "已回到前台，自动继续更新「\(category.title)」…"
+            } else if checkpoint.backgroundVerifiedCount > 0 {
+                noticeMessage = "后台已续跑并保存 \(checkpoint.backgroundVerifiedCount) 本，正在继续校验「\(category.title)」剩余 \(checkpoint.remainingCandidates.count) 本…"
+            } else {
+                noticeMessage = "已回到前台，自动继续校验「\(category.title)」剩余 \(checkpoint.remainingCandidates.count) 本…"
+            }
+        }
         errorMessage = nil
 
         let runID = UUID()
         activeRunID = runID
+        activeBackgroundTaskCompletion = onBackgroundTaskFinished
         isPausingForBackground = false
         isUpdatingAll = checkpoint.isUpdatingAll
         allCategoriesCompleted = checkpoint.allCategoriesCompleted
         allCategoriesTotal = checkpoint.allCategoriesTotal
         activeCategoryID = category.id
         activeFetchPage = checkpoint.page
-        updatePhase = .verifyingBooks
+        updatePhase = checkpoint.needsRefetchCurrentCategory ? .fetchingSources : .verifyingBooks
         progressCompleted = checkpoint.attemptedSourceCount
         progressTotal = max(checkpoint.attemptedSourceCount, sourceCount(for: category, in: sources))
         progressSucceeded = checkpoint.succeededSourceCount
@@ -441,28 +567,43 @@ final class RecommendationViewModel: ObservableObject {
         verifyPassed = checkpoint.verifiedSoFar
         verifyDiscarded = checkpoint.discardedSoFar
         verifyTrippedSources = 0
-        beginBackgroundLease()
+        if isInBackground && !triggeredByBackgroundTask {
+            beginFreshBackgroundLease()
+        }
 
         updateTask = Task { [weak self] in
             guard let self else { return }
             defer { self.finishRunIfCurrent(runID) }
 
             let existingSnap = self.snapshots[category.id]
-            let resumedSummary = await self.runVerificationStage(
-                category: category,
-                sources: sources,
-                page: checkpoint.page,
-                candidatesToVerify: checkpoint.remainingCandidates,
-                baseExisting: existingSnap,
-                isDigNextPage: checkpoint.isDigNextPage,
-                remainingCategoryIDs: checkpoint.remainingCategoryIDs,
-                attemptedSourceCount: checkpoint.attemptedSourceCount,
-                succeededSourceCount: checkpoint.succeededSourceCount,
-                totalCandidates: checkpoint.totalCandidates,
-                verifiedOffset: checkpoint.verifiedSoFar,
-                discardedOffset: checkpoint.discardedSoFar,
-                runID: runID
-            )
+            let resumedSummary: VerificationRunSummary
+            if checkpoint.needsRefetchCurrentCategory || (checkpoint.remainingCandidates.isEmpty && !checkpoint.remainingCategoryIDs.isEmpty) {
+                resumedSummary = await self.runCategoryPipeline(
+                    category,
+                    sources: sources,
+                    page: checkpoint.page,
+                    mergeWith: checkpoint.isDigNextPage ? existingSnap : nil,
+                    isDigNextPage: checkpoint.isDigNextPage,
+                    remainingCategoryIDs: checkpoint.remainingCategoryIDs,
+                    runID: runID
+                )
+            } else {
+                resumedSummary = await self.runVerificationStage(
+                    category: category,
+                    sources: sources,
+                    page: checkpoint.page,
+                    candidatesToVerify: checkpoint.remainingCandidates,
+                    baseExisting: existingSnap,
+                    isDigNextPage: checkpoint.isDigNextPage,
+                    remainingCategoryIDs: checkpoint.remainingCategoryIDs,
+                    attemptedSourceCount: checkpoint.attemptedSourceCount,
+                    succeededSourceCount: checkpoint.succeededSourceCount,
+                    totalCandidates: checkpoint.totalCandidates,
+                    verifiedOffset: checkpoint.verifiedSoFar,
+                    discardedOffset: checkpoint.discardedSoFar,
+                    runID: runID
+                )
+            }
             guard self.activeRunID == runID else { return }
             if resumedSummary.pausedForBackground { return }
 
@@ -526,6 +667,7 @@ final class RecommendationViewModel: ObservableObject {
     func discardPendingCheckpoint() {
         pendingCheckpoint = nil
         store.clearCheckpoint()
+        cancelScheduledBackgroundProcessing()
     }
 
     func cancelUpdate() {
@@ -535,7 +677,10 @@ final class RecommendationViewModel: ObservableObject {
             isUpdatingAll = false
             activeCategoryID = nil
             updatePhase = .idle
+            activeFetchContext = nil
             activeCheckpointContext = nil
+            activeFlushBeforePause = nil
+            finishBackgroundTaskCompletionIfNeeded(success: true)
             endBackgroundLease()
             return
         }
@@ -548,12 +693,15 @@ final class RecommendationViewModel: ObservableObject {
             discardPendingCheckpoint()
         }
         activeRunID = nil
+        activeFetchContext = nil
         activeCheckpointContext = nil
+        activeFlushBeforePause = nil
         updateTask?.cancel()
         updateTask = nil
         isUpdatingAll = false
         activeCategoryID = nil
         updatePhase = .idle
+        finishBackgroundTaskCompletionIfNeeded(success: true)
         endBackgroundLease()
     }
 
@@ -561,17 +709,80 @@ final class RecommendationViewModel: ObservableObject {
         guard activeRunID == runID else { return }
         activeRunID = nil
         isPausingForBackground = false
+        activeFetchContext = nil
         activeCheckpointContext = nil
+        activeFlushBeforePause = nil
         isUpdatingAll = false
         activeCategoryID = nil
         updatePhase = .idle
         updateTask = nil
+        finishBackgroundTaskCompletionIfNeeded(success: true)
         endBackgroundLease()
     }
 
-    private func beginBackgroundLease() {
+    private func finishBackgroundTaskCompletionIfNeeded(success: Bool) {
+        if let completion = activeBackgroundTaskCompletion {
+            activeBackgroundTaskCompletion = nil
+            completion(success)
+        }
+    }
+
+    private func buildCurrentCheckpoint(backgroundVerifiedDelta: Int) -> PendingVerificationCheckpoint? {
+        if let ctx = activeCheckpointContext {
+            let remaining = ctx.remainingOrder.compactMap { ctx.remainingByID[$0] }
+            guard !remaining.isEmpty || !ctx.remainingCategoryIDs.isEmpty else { return nil }
+            return PendingVerificationCheckpoint(
+                categoryID: ctx.categoryID,
+                page: ctx.page,
+                isDigNextPage: ctx.isDigNextPage,
+                remainingCategoryIDs: ctx.remainingCategoryIDs,
+                isUpdatingAll: ctx.isUpdatingAll,
+                allCategoriesCompleted: ctx.allCategoriesCompleted,
+                allCategoriesTotal: ctx.allCategoriesTotal,
+                remainingCandidates: remaining,
+                attemptedSourceCount: ctx.attemptedSourceCount,
+                succeededSourceCount: ctx.succeededSourceCount,
+                totalCandidates: ctx.totalCandidates,
+                verifiedSoFar: ctx.verifiedSoFar,
+                discardedSoFar: ctx.discardedSoFar,
+                needsRefetchCurrentCategory: false,
+                backgroundVerifiedCount: backgroundVerifiedDelta,
+                savedAt: Date()
+            )
+        }
+        if let fetchCtx = activeFetchContext {
+            return PendingVerificationCheckpoint(
+                categoryID: fetchCtx.categoryID,
+                page: fetchCtx.page,
+                isDigNextPage: fetchCtx.isDigNextPage,
+                remainingCategoryIDs: fetchCtx.remainingCategoryIDs,
+                isUpdatingAll: fetchCtx.isUpdatingAll,
+                allCategoriesCompleted: fetchCtx.allCategoriesCompleted,
+                allCategoriesTotal: fetchCtx.allCategoriesTotal,
+                remainingCandidates: [],
+                attemptedSourceCount: 0,
+                succeededSourceCount: 0,
+                totalCandidates: 0,
+                verifiedSoFar: 0,
+                discardedSoFar: 0,
+                needsRefetchCurrentCategory: true,
+                backgroundVerifiedCount: backgroundVerifiedDelta,
+                savedAt: Date()
+            )
+        }
+        return nil
+    }
+
+    private func persistRollingCheckpointIfActive() {
+        let bgDelta = max(verifyPassed - backgroundEntryVerifiedCount, 0)
+        if let checkpoint = buildCurrentCheckpoint(backgroundVerifiedDelta: bgDelta) {
+            try? store.saveCheckpoint(checkpoint)
+        }
+    }
+
+    private func beginFreshBackgroundLease() {
         #if canImport(UIKit)
-        guard backgroundTaskID == .invalid else { return }
+        endBackgroundLease()
         backgroundTaskID = UIApplication.shared.beginBackgroundTask(withName: "RecommendationVerification") { [weak self] in
             Task { @MainActor [weak self] in
                 self?.pauseForBackgroundExpiration()
@@ -586,6 +797,22 @@ final class RecommendationViewModel: ObservableObject {
         let id = backgroundTaskID
         backgroundTaskID = .invalid
         UIApplication.shared.endBackgroundTask(id)
+        #endif
+    }
+
+    private func scheduleBackgroundProcessingIfNeeded() {
+        #if os(iOS) && canImport(BackgroundTasks)
+        let request = BGProcessingTaskRequest(identifier: Self.backgroundProcessingTaskIdentifier)
+        request.requiresNetworkConnectivity = true
+        request.requiresExternalPower = false
+        request.earliestBeginDate = Date(timeIntervalSinceNow: 60)
+        try? BGTaskScheduler.shared.submit(request)
+        #endif
+    }
+
+    private func cancelScheduledBackgroundProcessing() {
+        #if os(iOS) && canImport(BackgroundTasks)
+        BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.backgroundProcessingTaskIdentifier)
         #endif
     }
 
@@ -608,6 +835,15 @@ final class RecommendationViewModel: ObservableObject {
         runID: UUID
     ) async -> VerificationRunSummary {
         let categoryID = category.id
+        activeFetchContext = ActiveFetchContext(
+            categoryID: categoryID,
+            page: page,
+            isDigNextPage: isDigNextPage,
+            remainingCategoryIDs: remainingCategoryIDs,
+            isUpdatingAll: isUpdatingAll,
+            allCategoriesCompleted: allCategoriesCompleted,
+            allCategoriesTotal: allCategoriesTotal
+        )
         let reportProgress: @Sendable (RecommendationProgress) -> Void = { [weak self] progress in
             guard let model = self else { return }
             Task { @MainActor in
@@ -625,6 +861,7 @@ final class RecommendationViewModel: ObservableObject {
             onProgress: reportProgress
         )
         if Task.isCancelled || activeRunID != runID {
+            activeFetchContext = nil
             return VerificationRunSummary(
                 savedSnapshot: nil,
                 newlyVerifiedCount: 0,
@@ -635,6 +872,7 @@ final class RecommendationViewModel: ObservableObject {
             )
         }
         guard !rawSnapshot.books.isEmpty else {
+            activeFetchContext = nil
             return VerificationRunSummary(
                 savedSnapshot: nil,
                 newlyVerifiedCount: 0,
@@ -664,7 +902,8 @@ final class RecommendationViewModel: ObservableObject {
                 )
                 baseExisting = RecommendationAggregator.mergeSnapshots(
                     existing: existing,
-                    incoming: overlapSnap
+                    incoming: overlapSnap,
+                    preferIncomingPrimary: false
                 ).merged
             }
             candidatesToVerify = rawSnapshot.books.filter { !existingIDs.contains($0.id) }
@@ -740,6 +979,7 @@ final class RecommendationViewModel: ObservableObject {
         verifyTimedOut = 0
         verifyTrippedSources = 0
 
+        activeFetchContext = nil
         activeCheckpointContext = ActiveCheckpointContext(
             categoryID: categoryID,
             page: page,
@@ -776,6 +1016,7 @@ final class RecommendationViewModel: ObservableObject {
         var succeededSourcesDelta: [String: Int] = [:]
         var failedSourcesDelta: [String: Int] = [:]
         var lastUIFlush = Date.distantPast
+        var lastDiskPersistAt = Date.distantPast
         var lastProgressFlush = Date.distantPast
         var lastDiskPersistCount = 0
         var latestSavedSnapshot: RecommendationCategorySnapshot?
@@ -824,7 +1065,8 @@ final class RecommendationViewModel: ObservableObject {
             if let base = baseExisting {
                 targetSnapshot = RecommendationAggregator.mergeSnapshots(
                     existing: base,
-                    incoming: incomingSnap
+                    incoming: incomingSnap,
+                    preferIncomingPrimary: true
                 ).merged
             } else {
                 targetSnapshot = incomingSnap
@@ -840,12 +1082,22 @@ final class RecommendationViewModel: ObservableObject {
                     }
                     latestSavedSnapshot = targetSnapshot
                     lastDiskPersistCount = verifiedBatch.count
+                    lastDiskPersistAt = now
                 }
                 flushHealthAndOrigins()
             }
             lastUIFlush = now
             return targetSnapshot
         }
+
+        activeFlushBeforePause = {
+            if !verifiedBatch.isEmpty {
+                _ = flushVerifiedSnapshot(persistToDisk: true)
+            } else {
+                flushHealthAndOrigins()
+            }
+        }
+        defer { activeFlushBeforePause = nil }
 
         for await event in stream {
             if Task.isCancelled || activeRunID != runID { break }
@@ -877,12 +1129,18 @@ final class RecommendationViewModel: ObservableObject {
                     succeededSourcesDelta[item.source.bookSourceUrl, default: 0] += 1
                 }
                 let now = Date()
-                let shouldPersist = verifiedBatch.count - lastDiskPersistCount >= 30
+                let persistBatchThreshold = isInBackground ? 8 : 25
+                let persistTimeThreshold: TimeInterval = isInBackground ? 3.0 : 12.0
+                let shouldPersist = (verifiedBatch.count - lastDiskPersistCount >= persistBatchThreshold)
+                    || (verifiedBatch.count > lastDiskPersistCount && now.timeIntervalSince(lastDiskPersistAt) >= persistTimeThreshold)
                 let shouldFlushUI = verifiedBatch.count <= 5
                     || shouldPersist
                     || now.timeIntervalSince(lastUIFlush) >= 1.0
                 if shouldFlushUI {
                     _ = flushVerifiedSnapshot(persistToDisk: shouldPersist)
+                    if shouldPersist && isInBackground {
+                        persistRollingCheckpointIfActive()
+                    }
                 }
 
             case .discarded(let bookID, let failedURLs, let timedOut):
@@ -1159,6 +1417,26 @@ final class RecommendationViewModel: ObservableObject {
 
         var orderedCandidates: [(searchBook: SearchBook, source: BookSource)] = []
         var seenSourceURLs = Set<String>()
+        let healthMap = userState.sourceHealth
+        let now = Date()
+
+        // Prefer a verified non-paginated primaryOrigin over an older paginated resolvedOrigin cache entry.
+        let primaryIsHealthySinglePage: Bool = {
+            guard !OfficialRankingPlatform.isVirtualSourceURL(book.primaryOrigin.sourceURL),
+                  let primarySource = enabledByURL[book.primaryOrigin.sourceURL],
+                  !RecommendationSourceVerifier.hasPaginatedTOC(primarySource) else { return false }
+            return (healthMap[book.primaryOrigin.sourceURL]?.priorityScore(now: now) ?? 0) >= 0
+        }()
+
+        if primaryIsHealthySinglePage,
+           let saved = userState.resolvedOrigins[book.id],
+           saved.sourceURL != book.primaryOrigin.sourceURL,
+           let savedSource = enabledByURL[saved.sourceURL],
+           RecommendationSourceVerifier.hasPaginatedTOC(savedSource),
+           let primarySource = enabledByURL[book.primaryOrigin.sourceURL],
+           seenSourceURLs.insert(primarySource.bookSourceUrl).inserted {
+            orderedCandidates.append((book.toSearchBook(using: book.primaryOrigin), primarySource))
+        }
 
         if let saved = userState.resolvedOrigins[book.id],
            let liveSource = enabledByURL[saved.sourceURL],
@@ -1174,8 +1452,6 @@ final class RecommendationViewModel: ObservableObject {
             orderedCandidates.append((search, liveSource))
         }
 
-        let healthMap = userState.sourceHealth
-        let now = Date()
         let realOrigins = ([book.primaryOrigin] + book.candidateOrigins)
             .filter { !OfficialRankingPlatform.isVirtualSourceURL($0.sourceURL) }
             .sorted { lhs, rhs in
@@ -1232,18 +1508,30 @@ final class RecommendationViewModel: ObservableObject {
         }
     }
 
-    private func refreshSourceCountCacheIfNeeded(for sources: [BookSource]) {
-        let signature = "\(sources.count)-\(sources.filter { $0.enabled && $0.enabledExplore }.count)-\(sources.first?.id ?? "")-\(sources.last?.id ?? "")"
-        guard signature != cachedSourceSignature else { return }
-        cachedSourceSignature = signature
-        cachedSourceCounts = RecommendationTaxonomy.sourceCounts(from: sources)
-        var paginated: [String: Int] = [:]
-        for category in RecommendationCategory.allCategories {
-            paginated[category.id] = RecommendationTaxonomy
-                .matchedEntries(for: category, from: sources)
-                .filter(\.supportsPagination)
-                .count
+    private static func makeSourceSignature(for sources: [BookSource]) -> String {
+        let enabledExploreCount = sources.reduce(into: 0) { count, source in
+            if source.enabled && source.enabledExplore { count += 1 }
         }
-        cachedPaginatedSourceCounts = paginated
+        return "\(sources.count)-\(enabledExploreCount)-\(sources.first?.id ?? "")-\(sources.last?.id ?? "")"
+    }
+
+    private func scheduleSourceCountRefreshIfNeeded(for sources: [BookSource]) {
+        guard !sources.isEmpty else { return }
+        let signature = Self.makeSourceSignature(for: sources)
+        guard signature != cachedSourceSignature, signature != pendingSourceSignature else { return }
+        pendingSourceSignature = signature
+        let snapshotSources = sources
+        sourceCountRefreshTask?.cancel()
+        sourceCountRefreshTask = Task { [weak self] in
+            let summary = await Task.detached(priority: .userInitiated) {
+                RecommendationTaxonomy.sourceSummary(from: snapshotSources)
+            }.value
+            guard !Task.isCancelled, let self, self.pendingSourceSignature == signature else { return }
+            self.cachedSourceSignature = signature
+            self.pendingSourceSignature = ""
+            self.cachedSourceCounts = summary.counts
+            self.cachedPaginatedSourceCounts = summary.paginatedCounts
+            self.hasSourceCountsReady = true
+        }
     }
 }

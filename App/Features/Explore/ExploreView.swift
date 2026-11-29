@@ -11,9 +11,37 @@ struct ExploreView: View {
     @Environment(\.colorScheme) private var colorScheme
     @State private var mode: Mode = .recommendations
     @State private var selectedRecommendationCategory: RecommendationCategory?
+    @State private var cachedSortedSources: [BookSource] = []
+    @State private var cachedSortedSourcesSignature = ""
+
+    private var hasExploreSources: Bool {
+        sourceLibrary.sources.contains {
+            $0.enabled && $0.enabledExplore && !($0.exploreUrl?.isEmpty ?? true)
+        }
+    }
+
+    private var sourcesSignature: String {
+        "\(sourceLibrary.sources.count)-\(sourceLibrary.sources.first?.id ?? "")-\(sourceLibrary.sources.last?.id ?? "")"
+    }
 
     private var sources: [BookSource] {
-        sourceLibrary.sources
+        if cachedSortedSourcesSignature == sourcesSignature {
+            return cachedSortedSources
+        }
+        return sourceLibrary.sources
+            .filter { $0.enabled && $0.enabledExplore && !($0.exploreUrl?.isEmpty ?? true) }
+            .sorted {
+                if $0.customOrder != $1.customOrder { return $0.customOrder < $1.customOrder }
+                return $0.bookSourceName.localizedStandardCompare($1.bookSourceName) == .orderedAscending
+            }
+    }
+
+    private func refreshSortedSourcesIfNeeded() {
+        guard mode == .sources else { return }
+        let sig = sourcesSignature
+        guard sig != cachedSortedSourcesSignature else { return }
+        cachedSortedSourcesSignature = sig
+        cachedSortedSources = sourceLibrary.sources
             .filter { $0.enabled && $0.enabledExplore && !($0.exploreUrl?.isEmpty ?? true) }
             .sorted {
                 if $0.customOrder != $1.customOrder { return $0.customOrder < $1.customOrder }
@@ -64,7 +92,7 @@ struct ExploreView: View {
         .background {
             ReadingTheme.canvas.ignoresSafeArea()
                 .overlay(alignment: .top) {
-                    if !sources.isEmpty {
+                    if hasExploreSources {
                         ExploreHeaderWave()
                             .fill(ReadingTheme.groupedCanvas.opacity(0.6))
                             .frame(height: 160)
@@ -72,6 +100,12 @@ struct ExploreView: View {
                             .accessibilityHidden(true)
                     }
                 }
+        }
+        .onChange(of: mode) { _ in
+            refreshSortedSourcesIfNeeded()
+        }
+        .onChange(of: sourcesSignature) { _ in
+            refreshSortedSourcesIfNeeded()
         }
         .navigationBarHidden(true)
         .readingNavigationDestination(isPresented: Binding(

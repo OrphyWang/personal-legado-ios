@@ -171,10 +171,22 @@ final class BookDetailViewModel: ObservableObject {
             }
         }
         if !startDirectlyWithSourceSearch {
-            if let searchBook {
-                let detail = await service.loadDetail(searchBook: searchBook, source: source)
+            let hasPreUpdateScript = !(source.ruleToc?.preUpdateJs?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+            let canUseFastSinglePass = searchBook != nil
+                && !persistDirectory
+                && commitPreparedUpdate == nil
+                && runPreUpdateScript != true
+                && !hasPreUpdateScript
+
+            if canUseFastSinglePass, let searchBook {
+                let combined = await service.loadDetailAndChapters(
+                    searchBook: searchBook,
+                    source: source,
+                    maxTocPages: 60,
+                    maxChaptersToParse: nil
+                )
                 guard acceptsLoad(generation) else { return }
-                let details = detail.book
+                let details = combined.book
                 let cleanedDetailName = BookSourceSwitchService.cleanBookTitle(details.name)
                 book.name = cleanedDetailName.isEmpty ? details.name : cleanedDetailName
                 book.author = details.author.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -188,34 +200,67 @@ final class BookDetailViewModel: ObservableObject {
                 book.intro = details.intro ?? book.intro
                 book.charset = details.charset ?? book.charset
                 book.wordCount = details.wordCount ?? book.wordCount
-                book.latestChapterTitle = details.latestChapterTitle ?? book.latestChapterTitle
+                book.latestChapterTitle = combined.chapters.last(where: { !$0.isVolume })?.title
+                    ?? details.latestChapterTitle
+                    ?? book.latestChapterTitle
                 book.originOrder = details.originOrder
                 book.variable = details.variable ?? book.variable
-                diagnostics += detail.diagnostics
-            }
-            let oldBookURL = book.bookUrl
-            let toc = await updateCoordinator.refresh(book: book, source: source, maxPages: 60, persistDirectory: persistDirectory,
-                                                      runPreUpdateScript: runPreUpdateScript ?? (searchBook == nil), isFromBookInfo: searchBook != nil)
-            guard acceptsLoad(generation) else { return }
-            if toc.refreshed, toc.book.bookUrl != oldBookURL, let commitPreparedUpdate,
-               !(await commitPreparedUpdate(toc)) {
+                diagnostics += combined.diagnostics
+                if !combined.chapters.isEmpty {
+                    chapters = combined.chapters
+                    book.totalChapterNum = combined.chapters.count
+                    state = .ready
+                    onResolved?(book, source, chapters)
+                    return
+                }
+                onPrimarySourceFailed?(source.bookSourceUrl)
+            } else {
+                if let searchBook {
+                    let detail = await service.loadDetail(searchBook: searchBook, source: source)
+                    guard acceptsLoad(generation) else { return }
+                    let details = detail.book
+                    let cleanedDetailName = BookSourceSwitchService.cleanBookTitle(details.name)
+                    book.name = cleanedDetailName.isEmpty ? details.name : cleanedDetailName
+                    book.author = details.author.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        ? (book.author.isEmpty ? (BookSourceSwitchService.extractTrailingAuthor(from: details.name) ?? "") : book.author)
+                        : details.author
+                    book.originName = details.originName
+                    if !details.tocUrl.isEmpty { book.tocUrl = details.tocUrl }
+                    book.type = details.type
+                    book.kind = details.kind ?? book.kind
+                    book.coverUrl = details.coverUrl ?? book.coverUrl
+                    book.intro = details.intro ?? book.intro
+                    book.charset = details.charset ?? book.charset
+                    book.wordCount = details.wordCount ?? book.wordCount
+                    book.latestChapterTitle = details.latestChapterTitle ?? book.latestChapterTitle
+                    book.originOrder = details.originOrder
+                    book.variable = details.variable ?? book.variable
+                    diagnostics += detail.diagnostics
+                }
+                let oldBookURL = book.bookUrl
+                let toc = await updateCoordinator.refresh(book: book, source: source, maxPages: 60, persistDirectory: persistDirectory,
+                                                          runPreUpdateScript: runPreUpdateScript ?? (searchBook == nil), isFromBookInfo: searchBook != nil)
+                guard acceptsLoad(generation) else { return }
+                if toc.refreshed, toc.book.bookUrl != oldBookURL, let commitPreparedUpdate,
+                   !(await commitPreparedUpdate(toc)) {
+                    diagnostics += toc.diagnostics
+                    diagnostics.append(.init(severity: .error, code: "toc.persistence",
+                        message: "更新后的书籍地址保存失败，已保留原书籍和阅读位置。", rule: oldBookURL))
+                    state = chapters.isEmpty ? .failed : .ready
+                    return
+                }
+                guard acceptsLoad(generation) else { return }
+                if !toc.chapters.isEmpty { chapters = toc.chapters }
                 diagnostics += toc.diagnostics
-                diagnostics.append(.init(severity: .error, code: "toc.persistence",
-                    message: "更新后的书籍地址保存失败，已保留原书籍和阅读位置。", rule: oldBookURL))
-                state = chapters.isEmpty ? .failed : .ready
-                return
+                book = toc.book
+                if book.bookUrl != oldBookURL { searchBook = nil }
+                if !chapters.isEmpty {
+                    state = .ready
+                    onResolved?(book, source, chapters)
+                    return
+                }
+                onPrimarySourceFailed?(source.bookSourceUrl)
             }
-            guard acceptsLoad(generation) else { return }
-            if !toc.chapters.isEmpty { chapters = toc.chapters }
-            diagnostics += toc.diagnostics
-            book = toc.book
-            if book.bookUrl != oldBookURL { searchBook = nil }
-            if !chapters.isEmpty {
-                state = .ready
-                onResolved?(book, source, chapters)
-                return
-            }
-            onPrimarySourceFailed?(source.bookSourceUrl)
         }
 
         state = .findingSource

@@ -982,6 +982,159 @@ struct RecommendationCatalogTests {
         #expect(await transport.searchedQueries().contains("夜无疆"))
         #expect(!(await transport.searchedQueries().contains("单源死书")))
     }
+
+    @Test func sourceSummaryMatchesPerCategoryCountsAndPaginatedCounts() throws {
+        var s1 = BookSource(bookSourceUrl: "https://s1.example", bookSourceName: "源1")
+        s1.enabled = true; s1.enabledExplore = true
+        s1.exploreUrl = "玄幻::/xh_{{page}}&&都市::/urban&&仙侠::/xx_{{page}}"
+        var s2 = BookSource(bookSourceUrl: "https://s2.example", bookSourceName: "源2")
+        s2.enabled = true; s2.enabledExplore = true
+        s2.exploreUrl = "玄幻小说::/xh2&&古代言情::/gy_<,{{page}}>"
+        var disabled = BookSource(bookSourceUrl: "https://s3.example", bookSourceName: "禁用源")
+        disabled.enabled = false; disabled.enabledExplore = true
+        disabled.exploreUrl = "玄幻::/disabled_{{page}}"
+
+        let sources = [s1, s2, disabled]
+        let summary = RecommendationTaxonomy.sourceSummary(from: sources)
+        for cat in RecommendationCategory.allCategories {
+            let entries = RecommendationTaxonomy.matchedEntries(for: cat, from: sources)
+            #expect(summary.counts[cat.id] == entries.count)
+            #expect(summary.paginatedCounts[cat.id] == entries.filter(\.supportsPagination).count)
+        }
+        #expect(summary.counts[RecommendationCategory.xuanhuan.id] == 2)
+        #expect(summary.paginatedCounts[RecommendationCategory.xuanhuan.id] == 1)
+        #expect(summary.paginatedCounts[RecommendationCategory.ancientRomance.id] == 1)
+    }
+
+    @Test func mergeSnapshotsPreservesVerifiedPrimaryOriginUnlessExplicitlyPromoted() throws {
+        let verifiedOrigin = RecommendationOrigin(sourceURL: "https://fast.example", sourceName: "快单页源", bookURL: "https://fast.example/1", kindTitle: "仙侠")
+        let brokenLowOrderOrigin = RecommendationOrigin(sourceURL: "https://slow-biquge.example", sourceName: "慢分页源", bookURL: "https://slow-biquge.example/1", kindTitle: "仙侠")
+        let key = RecommendationAggregator.canonicalBookKey(name: "开局护送未亡人", author: "小忍超可爱")
+
+        let existingVerified = RecommendationCategorySnapshot(
+            categoryID: RecommendationCategory.xianxia.id,
+            updatedAt: Date(timeIntervalSince1970: 100),
+            books: [RecommendedBook(id: key, name: "开局护送未亡人", author: "小忍超可爱", primaryOrigin: verifiedOrigin, candidateOrigins: [verifiedOrigin], sourceOrder: 150)],
+            attemptedSourceCount: 1,
+            succeededSourceCount: 1
+        )
+        let incomingRaw = RecommendationCategorySnapshot(
+            categoryID: RecommendationCategory.xianxia.id,
+            updatedAt: Date(timeIntervalSince1970: 200),
+            books: [RecommendedBook(id: key, name: "开局护送未亡人", author: "小忍超可爱", rankedPlatforms: [.qidian], primaryOrigin: brokenLowOrderOrigin, candidateOrigins: [brokenLowOrderOrigin], sourceOrder: 18)],
+            attemptedSourceCount: 2,
+            succeededSourceCount: 2
+        )
+
+        // Default overlap merge MUST NOT overwrite verified primaryOrigin with lower-order unverified origin
+        let overlapMerged = RecommendationAggregator.mergeSnapshots(
+            existing: existingVerified,
+            incoming: incomingRaw,
+            preferIncomingPrimary: false
+        ).merged
+        #expect(overlapMerged.books[0].primaryOrigin.sourceURL == verifiedOrigin.sourceURL)
+        #expect(overlapMerged.books[0].rankedPlatforms == [.qidian])
+
+        // Freshly verified incoming snapshot with preferIncomingPrimary: true SHOULD promote its primaryOrigin
+        let promotedMerged = RecommendationAggregator.mergeSnapshots(
+            existing: existingVerified,
+            incoming: incomingRaw,
+            preferIncomingPrimary: true
+        ).merged
+        #expect(promotedMerged.books[0].primaryOrigin.sourceURL == brokenLowOrderOrigin.sourceURL)
+    }
+
+    @Test func verifierUpgradesStalePaginatedCacheToFastSinglePageSource() async {
+        let transport = PaginatedUpgradeTransport()
+        var paginatedSource = BookSource(bookSourceUrl: "https://paginated.example", bookSourceName: "慢分页笔趣阁")
+        paginatedSource.enabled = true; paginatedSource.customOrder = 18
+        paginatedSource.ruleBookInfo = .init(name: "$.name", author: "$.author")
+        paginatedSource.ruleToc = .init(chapterList: "$.chapters", chapterName: "$.title", chapterUrl: "$.url", nextTocUrl: "$.nextUrls")
+
+        var fastSingleSource = BookSource(bookSourceUrl: "https://singlefast.example", bookSourceName: "快单页源")
+        fastSingleSource.enabled = true; fastSingleSource.customOrder = 120
+        fastSingleSource.ruleBookInfo = .init(name: "$.name", author: "$.author")
+        fastSingleSource.ruleToc = .init(chapterList: "$.chapters", chapterName: "$.title", chapterUrl: "$.url")
+
+        let key = RecommendationAggregator.canonicalBookKey(name: "修仙快书", author: "甲")
+        let pagOrigin = RecommendationOrigin(sourceURL: paginatedSource.bookSourceUrl, sourceName: paginatedSource.bookSourceName, bookURL: "https://paginated.example/b/1", kindTitle: "仙侠")
+        let fastOrigin = RecommendationOrigin(sourceURL: fastSingleSource.bookSourceUrl, sourceName: fastSingleSource.bookSourceName, bookURL: "https://singlefast.example/b/1", kindTitle: "仙侠")
+        let book = RecommendedBook(id: key, name: "修仙快书", author: "甲", primaryOrigin: pagOrigin, candidateOrigins: [pagOrigin, fastOrigin], sourceOrder: 18)
+
+        let staleCache: [String: ResolvedBookOrigin] = [
+            key: ResolvedBookOrigin(sourceURL: paginatedSource.bookSourceUrl, sourceName: paginatedSource.bookSourceName, bookURL: pagOrigin.bookURL, updatedAt: Date())
+        ]
+        let verifier = RecommendationSourceVerifier(
+            bookService: NetworkBookService(transport: transport, networkPolicy: .init(), timeoutCap: 4.0),
+            searchService: BookSearchService(transport: transport, networkPolicy: .init()),
+            maxConcurrent: 2,
+            maxFallbackSearchSources: 0
+        )
+
+        var verified: [VerifiedRecommendationBook] = []
+        for await event in verifier.verifyBooksStream(
+            categoryID: RecommendationCategory.xianxia.id,
+            candidates: [book],
+            sources: [paginatedSource, fastSingleSource],
+            resolvedOrigins: staleCache
+        ) {
+            if case .verified(let item) = event {
+                verified.append(item)
+            }
+        }
+        #expect(verified.count == 1)
+        #expect(verified[0].source.bookSourceUrl == fastSingleSource.bookSourceUrl)
+        #expect(verified[0].usedCache == false)
+        #expect(verified[0].isCompleteTOC == true)
+    }
+
+    @Test func concurrentPaginatedTOCLoaderPreservesExactChapterOrder() async {
+        let transport = ConcurrentBatchTOCTransport()
+        var source = BookSource(bookSourceUrl: "https://batchtoc.example", bookSourceName: "并发分页源")
+        source.enabled = true
+        source.ruleToc = .init(chapterList: "$.chapters", chapterName: "$.title", chapterUrl: "$.url", nextTocUrl: "$.nextUrls")
+
+        let book = Book(bookUrl: "https://batchtoc.example/b/1", name: "长篇分页测试", author: "作者", origin: source.bookSourceUrl)
+        let service = NetworkBookService(transport: transport, networkPolicy: .init(), timeoutCap: 5.0)
+        let report = await service.loadChapters(book: book, source: source, maxPages: 20)
+
+        #expect(report.pagesVisited == 10)
+        #expect(report.chapters.count == 20)
+        let expectedTitles = (1...20).map { "第\($0)章" }
+        #expect(report.chapters.map(\.title) == expectedTitles)
+    }
+}
+
+private actor PaginatedUpgradeTransport: HTTPTransport {
+    func data(for request: URLRequest) async throws -> HTTPResponse {
+        let url = request.url!.absoluteString
+        if url.contains("singlefast.example") {
+            let ok = #"{"name":"修仙快书","author":"甲","chapters":[{"title":"第1章","url":"/c/1"},{"title":"第2章","url":"/c/2"}]}"#
+            return .init(data: Data(ok.utf8), statusCode: 200, headers: [:], finalURL: request.url!)
+        }
+        throw URLError(.timedOut)
+    }
+}
+
+private actor ConcurrentBatchTOCTransport: HTTPTransport {
+    func data(for request: URLRequest) async throws -> HTTPResponse {
+        let url = request.url!.absoluteString
+        if url.hasSuffix("/b/1") {
+            let nextList = (2...10).map { #""https://batchtoc.example/p/\#($0)""# }.joined(separator: ",")
+            let json = #"{"chapters":[{"title":"第1章","url":"/c/1"},{"title":"第2章","url":"/c/2"}],"nextUrls":[\#(nextList)]}"#
+            return .init(data: Data(json.utf8), statusCode: 200, headers: [:], finalURL: request.url!)
+        }
+        if let pStr = url.components(separatedBy: "/p/").last, let p = Int(pStr) {
+            // Deliberately add inverse jitter so later pages return sooner, proving deterministic reassembly.
+            let jitterMs = max(1, (11 - p) * 5)
+            try await Task.sleep(for: .milliseconds(jitterMs))
+            let c1 = (p - 1) * 2 + 1
+            let c2 = c1 + 1
+            let json = #"{"chapters":[{"title":"第\#(c1)章","url":"/c/\#(c1)"},{"title":"第\#(c2)章","url":"/c/\#(c2)"}],"nextUrls":[]}"#
+            return .init(data: Data(json.utf8), statusCode: 200, headers: [:], finalURL: request.url!)
+        }
+        throw URLError(.fileDoesNotExist)
+    }
 }
 
 private actor MultiPlatformVerifierTransport: HTTPTransport {

@@ -579,8 +579,185 @@ public struct NetworkBookService: Sendable {
             book: book
         )
 
-        while let pageURL = queue.first, visited.count < max(maxPages, 1) {
-            queue.removeFirst()
+        let hasUpdateTimeRule = nonempty(rules.updateTime) != nil
+        let hasIsVolumeRule = nonempty(rules.isVolume) != nil
+        let hasIsVipRule = nonempty(rules.isVip) != nil
+        let hasIsPayRule = nonempty(rules.isPay) != nil
+        let hasNextTocRule = nonempty(rules.nextTocUrl) != nil
+        let allowConcurrentBatch = nonempty(source.concurrentRate) == nil
+        let maxPageLimit = max(maxPages, 1)
+
+        func processPageResponse(_ response: HTTPResponse, pageURL: String) async throws {
+            let canonicalURL = response.finalURL.absoluteString
+            guard visited.insert(pageIdentity(pageURL, finalURL: canonicalURL)).inserted else { return }
+            let document = PageDocument(response: response)
+            var pageContext = sharedContext
+            pageContext.variables.merge(response.requestVariables) { _, requestValue in requestValue }
+            pageContext.baseURL = document.baseURL
+            let list = await evaluate(listRule, in: document, listMode: true, context: pageContext)
+            diagnostics += list.diagnostics
+            pageContext.variables = list.variables
+            let items = list.listItems(rule: listRule)
+            var readableInPage = 0
+            for item in items {
+                try Task.checkCancellation()
+                let fragment = PageDocument(value: item, baseURL: document.baseURL, isFragment: true)
+                var itemContext = pageContext
+                var chapter = BookChapter(url: "", title: "", bookUrl: book.bookUrl, index: 0)
+                chapter.baseUrl = canonicalURL
+                itemContext.chapter = chapter
+                let name = await evaluate(rules.chapterName, in: fragment, context: itemContext)
+                itemContext.variables = name.variables
+                chapter.title = name.joinedString ?? ""
+                itemContext.chapter = chapter
+                let url = await evaluate(rules.chapterUrl, in: fragment, context: itemContext)
+                itemContext.variables = url.variables
+                chapter.url = (fragment.isHTML ? url.leadingString : url.joinedString) ?? ""
+                itemContext.chapter = chapter
+                if let limit = maxChaptersToParse {
+                    if hasIsVolumeRule {
+                        let volume = await evaluate(rules.isVolume, in: fragment, context: itemContext)
+                        chapter.isVolume = truthy(volume.joinedString)
+                        diagnostics += volume.diagnostics
+                    }
+                    if nonempty(chapter.url) == nil {
+                        chapter.url = chapter.isVolume ? "#volume-\(chapters.count)" : canonicalURL
+                    }
+                    diagnostics += name.diagnostics
+                    diagnostics += url.diagnostics
+                    guard nonempty(chapter.title) != nil else { continue }
+                    chapter.url = resolve(chapter.url, against: response.finalURL)
+                    chapters.append(chapter)
+                    if !chapter.isVolume {
+                        readableInPage += 1
+                        if readableInPage >= limit {
+                            break
+                        }
+                    }
+                    continue
+                }
+                if hasUpdateTimeRule {
+                    let info = await evaluate(rules.updateTime, in: fragment, context: itemContext)
+                    itemContext.variables = info.variables
+                    chapter.tag = nonempty(info.joinedString)
+                    diagnostics += info.diagnostics
+                }
+                if hasIsVolumeRule {
+                    let volume = await evaluate(rules.isVolume, in: fragment, context: itemContext)
+                    itemContext.variables = volume.variables
+                    chapter.isVolume = truthy(volume.joinedString)
+                    diagnostics += volume.diagnostics
+                }
+                if nonempty(chapter.url) == nil {
+                    chapter.url = chapter.isVolume ? "#volume-\(chapters.count)" : canonicalURL
+                }
+                itemContext.chapter = chapter
+                if hasIsVipRule {
+                    let vip = await evaluate(rules.isVip, in: fragment, context: itemContext)
+                    itemContext.variables = vip.variables
+                    chapter.isVip = truthy(vip.joinedString)
+                    itemContext.chapter = chapter
+                    diagnostics += vip.diagnostics
+                }
+                if hasIsPayRule {
+                    let pay = await evaluate(rules.isPay, in: fragment, context: itemContext)
+                    itemContext.variables = pay.variables
+                    chapter.isPay = truthy(pay.joinedString)
+                    diagnostics += pay.diagnostics
+                }
+                diagnostics += name.diagnostics
+                diagnostics += url.diagnostics
+                guard nonempty(chapter.title) != nil else { continue }
+                chapter.url = resolve(chapter.url, against: response.finalURL)
+                chapter.variable = encodeVariables(itemContext.variables)
+                chapters.append(chapter)
+            }
+            if hasNextTocRule {
+                let next = await evaluate(rules.nextTocUrl, in: document, context: pageContext)
+                diagnostics += next.diagnostics
+                sharedContext.variables = next.variables
+                for rawValue in next.strings {
+                    let value = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let lower = value.lowercased()
+                    guard !value.isEmpty,
+                          lower != "undefined",
+                          lower != "null",
+                          lower != "nan",
+                          !lower.hasPrefix("javascript:") else { continue }
+                    let absolute = resolve(value, against: response.finalURL)
+                    if !requested.contains(absolute), !queue.contains(absolute) { queue.append(absolute) }
+                }
+            }
+        }
+
+        while !queue.isEmpty, visited.count < maxPageLimit {
+            if allowConcurrentBatch && !visited.isEmpty && queue.count > 1 {
+                let remainingBudget = maxPageLimit - visited.count
+                var batch: [String] = []
+                batch.reserveCapacity(min(6, remainingBudget))
+                while batch.count < min(6, remainingBudget), let nextURL = queue.first {
+                    queue.removeFirst()
+                    if requested.insert(nextURL).inserted {
+                        batch.append(nextURL)
+                    }
+                }
+                guard !batch.isEmpty else { continue }
+
+                let baseBookURL = URL(string: book.bookUrl)
+                let batchVariables = sharedContext.variables
+                let fetched = await withTaskGroup(of: (Int, String, Result<HTTPResponse, Error>).self) { group in
+                    for (offset, pageURL) in batch.enumerated() {
+                        group.addTask {
+                            do {
+                                let resp = try await self.request(
+                                    pageURL,
+                                    source: source,
+                                    stage: .toc,
+                                    baseURL: baseBookURL,
+                                    context: .init(variables: batchVariables, source: source, book: book)
+                                )
+                                return (offset, pageURL, .success(resp))
+                            } catch {
+                                return (offset, pageURL, .failure(error))
+                            }
+                        }
+                    }
+                    var ordered: [(Int, String, Result<HTTPResponse, Error>)] = []
+                    ordered.reserveCapacity(batch.count)
+                    for await item in group {
+                        ordered.append(item)
+                    }
+                    return ordered.sorted { $0.0 < $1.0 }
+                }
+
+                var cancelled = false
+                for (_, pageURL, outcome) in fetched {
+                    guard visited.count < maxPageLimit else { break }
+                    switch outcome {
+                    case .success(let response):
+                        do {
+                            try await processPageResponse(response, pageURL: pageURL)
+                        } catch is CancellationError {
+                            diagnostics.append(diagnostic(code: "toc.cancelled", message: "目录加载已取消", rule: pageURL))
+                            cancelled = true
+                        } catch {
+                            diagnostics.append(diagnostic(error, stage: "toc", rule: pageURL))
+                        }
+                    case .failure(let error):
+                        if error is CancellationError {
+                            diagnostics.append(diagnostic(code: "toc.cancelled", message: "目录加载已取消", rule: pageURL))
+                            cancelled = true
+                        } else {
+                            diagnostics.append(diagnostic(error, stage: "toc", rule: pageURL))
+                        }
+                    }
+                    if cancelled { break }
+                }
+                if cancelled { break }
+                continue
+            }
+
+            let pageURL = queue.removeFirst()
             guard requested.insert(pageURL).inserted else { continue }
             do {
                 let response: HTTPResponse
@@ -605,87 +782,7 @@ public struct NetworkBookService: Sendable {
                         context: .init(variables: sharedContext.variables, source: source, book: book)
                     )
                 }
-                let canonicalURL = response.finalURL.absoluteString
-                guard visited.insert(pageIdentity(pageURL, finalURL: canonicalURL)).inserted else { continue }
-                let document = PageDocument(response: response)
-                var pageContext = sharedContext
-                pageContext.variables.merge(response.requestVariables) { _, requestValue in requestValue }
-                pageContext.baseURL = document.baseURL
-                let list = await evaluate(listRule, in: document, listMode: true, context: pageContext)
-                diagnostics += list.diagnostics
-                pageContext.variables = list.variables
-                let items = list.listItems(rule: listRule)
-                var readableInPage = 0
-                for item in items {
-                    try Task.checkCancellation()
-                    let fragment = PageDocument(value: item, baseURL: document.baseURL, isFragment: true)
-                    var itemContext = pageContext
-                    var chapter = BookChapter(url: "", title: "", bookUrl: book.bookUrl, index: 0)
-                    chapter.baseUrl = canonicalURL
-                    itemContext.chapter = chapter
-                    let name = await evaluate(rules.chapterName, in: fragment, context: itemContext)
-                    itemContext.variables = name.variables
-                    chapter.title = name.joinedString ?? ""
-                    itemContext.chapter = chapter
-                    let url = await evaluate(rules.chapterUrl, in: fragment, context: itemContext)
-                    itemContext.variables = url.variables
-                    chapter.url = (fragment.isHTML ? url.leadingString : url.joinedString) ?? ""
-                    itemContext.chapter = chapter
-                    if let limit = maxChaptersToParse {
-                        let volume = await evaluate(rules.isVolume, in: fragment, context: itemContext)
-                        chapter.isVolume = truthy(volume.joinedString)
-                        if nonempty(chapter.url) == nil {
-                            chapter.url = chapter.isVolume ? "#volume-\(chapters.count)" : canonicalURL
-                        }
-                        diagnostics += [name, url, volume].flatMap(\.diagnostics)
-                        guard nonempty(chapter.title) != nil else { continue }
-                        chapter.url = resolve(chapter.url, against: response.finalURL)
-                        chapters.append(chapter)
-                        if !chapter.isVolume {
-                            readableInPage += 1
-                            if readableInPage >= limit {
-                                break
-                            }
-                        }
-                        continue
-                    }
-                    let info = await evaluate(rules.updateTime, in: fragment, context: itemContext)
-                    itemContext.variables = info.variables
-                    let volume = await evaluate(rules.isVolume, in: fragment, context: itemContext)
-                    itemContext.variables = volume.variables
-                    chapter.isVolume = truthy(volume.joinedString)
-                    chapter.tag = nonempty(info.joinedString)
-                    if nonempty(chapter.url) == nil {
-                        chapter.url = chapter.isVolume ? "#volume-\(chapters.count)" : canonicalURL
-                    }
-                    itemContext.chapter = chapter
-                    let vip = await evaluate(rules.isVip, in: fragment, context: itemContext)
-                    itemContext.variables = vip.variables
-                    chapter.isVip = truthy(vip.joinedString)
-                    itemContext.chapter = chapter
-                    let pay = await evaluate(rules.isPay, in: fragment, context: itemContext)
-                    itemContext.variables = pay.variables
-                    diagnostics += [name, url, volume, vip, pay, info].flatMap(\.diagnostics)
-                    guard nonempty(chapter.title) != nil else { continue }
-                    chapter.url = resolve(chapter.url, against: response.finalURL)
-                    chapter.isPay = truthy(pay.joinedString)
-                    chapter.variable = encodeVariables(itemContext.variables)
-                    chapters.append(chapter)
-                }
-                let next = await evaluate(rules.nextTocUrl, in: document, context: pageContext)
-                diagnostics += next.diagnostics
-                sharedContext.variables = next.variables
-                for rawValue in next.strings {
-                    let value = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let lower = value.lowercased()
-                    guard !value.isEmpty,
-                          lower != "undefined",
-                          lower != "null",
-                          lower != "nan",
-                          !lower.hasPrefix("javascript:") else { continue }
-                    let absolute = resolve(value, against: response.finalURL)
-                    if !requested.contains(absolute), !queue.contains(absolute) { queue.append(absolute) }
-                }
+                try await processPageResponse(response, pageURL: pageURL)
             } catch is CancellationError {
                 diagnostics.append(diagnostic(code: "toc.cancelled", message: "目录加载已取消", rule: pageURL))
                 break

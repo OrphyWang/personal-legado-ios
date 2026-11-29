@@ -1,4 +1,15 @@
 import SwiftUI
+#if os(iOS) && canImport(BackgroundTasks)
+import BackgroundTasks
+#endif
+
+@MainActor
+final class RecommendationBackgroundCoordinator {
+    static let shared = RecommendationBackgroundCoordinator()
+    weak var recommendations: RecommendationViewModel?
+    weak var sourceLibrary: SourceLibraryModel?
+    private init() {}
+}
 
 @main
 struct LegadoApp: App {
@@ -16,9 +27,13 @@ struct LegadoApp: App {
         AppDiagnostics.shared.start()
         SourceWebViewExecutorRegistry.shared.register(WKSourceWebViewExecutor())
         let demo = ProcessInfo.processInfo.arguments.contains("-uiDemo")
-        _sourceLibrary = StateObject(wrappedValue: demo
+        let sourceLib = demo
             ? SourceLibraryModel.demo(sources: DemoContent.sources)
-            : SourceLibraryModel.live())
+            : SourceLibraryModel.live()
+        let recModel = RecommendationViewModel.live()
+        RecommendationBackgroundCoordinator.shared.sourceLibrary = sourceLib
+        RecommendationBackgroundCoordinator.shared.recommendations = recModel
+        _sourceLibrary = StateObject(wrappedValue: sourceLib)
         _bookLibrary = StateObject(wrappedValue: demo
             ? BookLibraryModel.demo(books: DemoContent.books)
             : BookLibraryModel.live())
@@ -30,7 +45,7 @@ struct LegadoApp: App {
             : ReadingActivityModel.live())
         _rssLibrary = StateObject(wrappedValue: RSSLibraryModel.live())
         _ruleSubscriptions = StateObject(wrappedValue: RuleSubscriptionModel())
-        _recommendations = StateObject(wrappedValue: RecommendationViewModel.live())
+        _recommendations = StateObject(wrappedValue: recModel)
     }
 
     var body: some Scene {
@@ -45,6 +60,11 @@ struct LegadoApp: App {
                 .environmentObject(recommendations)
                 .task {
                     await sourceLibrary.load()
+                    // Pre-warm Explore cache and single-pass source counts immediately off the main thread
+                    // so the first tap on the Explore tab is instantaneous.
+                    Task {
+                        await recommendations.prewarmAsync(sources: sourceLibrary.sources)
+                    }
                     if let index = ProcessInfo.processInfo.arguments.firstIndex(of: "-uiAutomationImportURL"),
                        ProcessInfo.processInfo.arguments.indices.contains(index + 1),
                        let url = URL(string: ProcessInfo.processInfo.arguments[index + 1]) {
@@ -64,6 +84,7 @@ struct LegadoApp: App {
                             replaceRuleLibrary: replaceRuleLibrary,
                             rssLibrary: rssLibrary
                         )
+                        await recommendations.prewarmAsync(sources: sourceLibrary.sources)
                         recommendations.resumeIfPausedForBackground(sources: sourceLibrary.sources)
                     }
                     if UserDefaults.standard.bool(forKey: "auto_refresh") {
@@ -101,6 +122,40 @@ struct LegadoApp: App {
 }
 
 final class LegadoAppDelegate: NSObject, UIApplicationDelegate {
+    func application(
+        _ application: UIApplication,
+        didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
+    ) -> Bool {
+        #if os(iOS) && canImport(BackgroundTasks)
+        BGTaskScheduler.shared.register(
+            forTaskWithIdentifier: RecommendationViewModel.backgroundProcessingTaskIdentifier,
+            using: nil
+        ) { task in
+            guard let processingTask = task as? BGProcessingTask else {
+                task.setTaskCompleted(success: true)
+                return
+            }
+            Task { @MainActor in
+                let coordinator = RecommendationBackgroundCoordinator.shared
+                let sourceLib = coordinator.sourceLibrary ?? SourceLibraryModel.live()
+                if sourceLib.sources.isEmpty {
+                    await sourceLib.load()
+                }
+                let recModel = coordinator.recommendations ?? RecommendationViewModel.live()
+                processingTask.expirationHandler = {
+                    Task { @MainActor in
+                        recModel.pauseForBackgroundExpiration()
+                    }
+                }
+                recModel.handleBackgroundProcessingTask(sources: sourceLib.sources) { success in
+                    processingTask.setTaskCompleted(success: success)
+                }
+            }
+        }
+        #endif
+        return true
+    }
+
     func application(_ application: UIApplication, supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
         ReaderScreenOrientation.supportedOrientations
     }

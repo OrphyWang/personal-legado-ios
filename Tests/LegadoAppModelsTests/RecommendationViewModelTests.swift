@@ -309,6 +309,74 @@ struct RecommendationViewModelTests {
         }
     }
 
+    @Test func prewarmAsyncPopulatesSourceCountsAndIndexOffMainThread() async {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("RecVMPrewarm-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = RecommendationSnapshotStore(directoryURL: dir)
+        var s1 = BookSource(bookSourceUrl: "https://prewarm1.example", bookSourceName: "预热源1")
+        s1.enabled = true; s1.enabledExplore = true
+        s1.exploreUrl = "玄幻::/xh_{{page}}&&武侠仙侠::/xx"
+
+        let vm = RecommendationViewModel(store: store)
+        #expect(vm.hasSourceCountsReady == false)
+        await vm.prewarmAsync(sources: [s1])
+        #expect(vm.hasSourceCountsReady == true)
+        #expect(vm.sourceCount(for: .xuanhuan, in: [s1]) == 1)
+        #expect(vm.paginatedSourceCount(for: .xuanhuan, in: [s1]) == 1)
+        #expect(vm.sourceCount(for: .xianxia, in: [s1]) == 1)
+        #expect(vm.paginatedSourceCount(for: .xianxia, in: [s1]) == 0)
+    }
+
+    @Test func pausingDuringFetchingSourcesSavesRefetchCheckpointAndResumesCleanly() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("RecVMFetchPause-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = RecommendationSnapshotStore(directoryURL: dir)
+        let transport = SlowFetchStageTransport()
+        let service = BookExploreService(transport: transport, networkPolicy: .init())
+        let aggregator = RecommendationAggregator(exploreService: service, maxConcurrent: 2, perSourceTimeout: 3, hardDeadline: 5)
+        let verifier = RecommendationSourceVerifier(
+            bookService: NetworkBookService(transport: transport, networkPolicy: .init(), timeoutCap: 4),
+            searchService: BookSearchService(transport: transport, networkPolicy: .init()),
+            maxConcurrent: 2,
+            maxFallbackSearchSources: 0
+        )
+
+        var source = BookSource(bookSourceUrl: "https://slowfetch.example", bookSourceName: "慢拉取源")
+        source.enabled = true; source.enabledExplore = true
+        source.exploreUrl = "仙侠::/slow-xx"
+        source.ruleExplore = .init(bookList: "$.books", name: "$.name", author: "$.author", bookUrl: "$.url")
+        source.ruleBookInfo = .init(name: "$.name", author: "$.author")
+        source.ruleToc = .init(chapterList: "$.chapters", chapterName: "$.title", chapterUrl: "$.url")
+
+        let vm = RecommendationViewModel(store: store, aggregator: aggregator, verifier: verifier)
+        vm.updateCategory(.xianxia, sources: [source])
+        try await waitUntil { vm.updatePhase == .fetchingSources && vm.isUpdating }
+        try await Task.sleep(for: .milliseconds(80))
+
+        // Expire background lease DURING Stage 1 fetchingSources (before activeCheckpointContext exists!)
+        vm.pauseForBackgroundExpiration()
+        try await waitUntil { !vm.isUpdating }
+
+        let checkpoint = try #require(store.loadCheckpoint())
+        #expect(checkpoint.categoryID == RecommendationCategory.xianxia.id)
+        #expect(checkpoint.needsRefetchCurrentCategory == true)
+
+        // Now speed up fetch and verify resume seamlessly refetches and verifies!
+        await transport.setFetchDelayMs(10)
+        let resumedVM = RecommendationViewModel(store: store, aggregator: aggregator, verifier: verifier)
+        resumedVM.resumeIfPausedForBackground(sources: [source])
+        try await waitUntil { !resumedVM.isUpdating }
+
+        let finalSnap = try #require(store.loadSnapshot(categoryID: RecommendationCategory.xianxia.id))
+        #expect(finalSnap.books.count == 1)
+        #expect(finalSnap.books[0].name == "续拉仙侠")
+        #expect(store.loadCheckpoint() == nil)
+    }
+
     private func waitUntil(_ condition: @MainActor () -> Bool) async throws {
         let deadline = ContinuousClock.now + .seconds(5)
         while !condition() {
@@ -380,6 +448,23 @@ private actor SlowStreamingTransport: HTTPTransport {
         }
         try await Task.sleep(for: .milliseconds(slowDelayMs))
         let json = #"{"name":"流书慢","author":"乙","chapters":[{"title":"第一章","url":"/c/2"}]}"#
+        return .init(data: Data(json.utf8), statusCode: 200, headers: [:], finalURL: request.url!)
+    }
+}
+
+private actor SlowFetchStageTransport: HTTPTransport {
+    private var fetchDelayMs = 1500
+
+    func setFetchDelayMs(_ ms: Int) { fetchDelayMs = ms }
+
+    func data(for request: URLRequest) async throws -> HTTPResponse {
+        let urlStr = request.url?.absoluteString ?? ""
+        if urlStr.contains("/slow-xx") {
+            try await Task.sleep(for: .milliseconds(fetchDelayMs))
+            let json = #"{"books":[{"name":"续拉仙侠","author":"丙","url":"/xx/1"}]}"#
+            return .init(data: Data(json.utf8), statusCode: 200, headers: [:], finalURL: request.url!)
+        }
+        let json = #"{"name":"续拉仙侠","author":"丙","chapters":[{"title":"第1章","url":"/c/1"}]}"#
         return .init(data: Data(json.utf8), statusCode: 200, headers: [:], finalURL: request.url!)
     }
 }
