@@ -1519,6 +1519,17 @@ final class RecommendationViewModel: ObservableObject {
         guard !sources.isEmpty else { return }
         let signature = Self.makeSourceSignature(for: sources)
         guard signature != cachedSourceSignature, signature != pendingSourceSignature else { return }
+        // Tiny source lists (e.g. unit tests or minimal setups) compute in <1ms synchronously;
+        // large libraries (e.g. 285 bundled sources) always compute off the main thread.
+        if sources.count <= 20 {
+            let summary = RecommendationTaxonomy.sourceSummary(from: sources)
+            cachedSourceSignature = signature
+            pendingSourceSignature = ""
+            cachedSourceCounts = summary.counts
+            cachedPaginatedSourceCounts = summary.paginatedCounts
+            hasSourceCountsReady = true
+            return
+        }
         pendingSourceSignature = signature
         let snapshotSources = sources
         sourceCountRefreshTask?.cancel()
