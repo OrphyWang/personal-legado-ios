@@ -112,7 +112,7 @@ final class RecommendationViewModel: ObservableObject {
             store: .live(),
             aggregator: RecommendationAggregator(
                 exploreService: .init(),
-                jinjiangProvider: JinjiangRankingProvider()
+                officialRankings: OfficialRankingSuite.live()
             ),
             verifier: RecommendationSourceVerifier()
         )
@@ -789,13 +789,13 @@ final class RecommendationViewModel: ObservableObject {
             for (bookID, origin) in pendingResolvedOrigins {
                 updated.resolvedOrigins[bookID] = origin
             }
-            for (url, count) in succeededSourcesDelta where url != JinjiangRankingProvider.virtualSourceURL {
+            for (url, count) in succeededSourcesDelta where !OfficialRankingPlatform.isVirtualSourceURL(url) {
                 var health = updated.sourceHealth[url] ?? SourceHealthRecord()
                 health.successes += count
                 health.lastSucceededAt = now
                 updated.sourceHealth[url] = health
             }
-            for (url, count) in failedSourcesDelta where url != JinjiangRankingProvider.virtualSourceURL {
+            for (url, count) in failedSourcesDelta where !OfficialRankingPlatform.isVirtualSourceURL(url) {
                 var health = updated.sourceHealth[url] ?? SourceHealthRecord()
                 health.failures += count
                 health.lastFailedAt = now
@@ -1132,7 +1132,7 @@ final class RecommendationViewModel: ObservableObject {
     }
 
     func recordSourceFailure(sourceURL: String) {
-        guard sourceURL != JinjiangRankingProvider.virtualSourceURL else { return }
+        guard !OfficialRankingPlatform.isVirtualSourceURL(sourceURL) else { return }
         loadCachedIndexIfNeeded()
         var updated = userState
         var health = updated.sourceHealth[sourceURL] ?? SourceHealthRecord()
@@ -1177,7 +1177,7 @@ final class RecommendationViewModel: ObservableObject {
         let healthMap = userState.sourceHealth
         let now = Date()
         let realOrigins = ([book.primaryOrigin] + book.candidateOrigins)
-            .filter { $0.sourceURL != JinjiangRankingProvider.virtualSourceURL }
+            .filter { !OfficialRankingPlatform.isVirtualSourceURL($0.sourceURL) }
             .sorted { lhs, rhs in
                 let lPaginated = enabledByURL[lhs.sourceURL].map(RecommendationSourceVerifier.hasPaginatedTOC) ?? true
                 let rPaginated = enabledByURL[rhs.sourceURL].map(RecommendationSourceVerifier.hasPaginatedTOC) ?? true
@@ -1204,9 +1204,11 @@ final class RecommendationViewModel: ObservableObject {
             )
         }
 
+        let placeholder = OfficialRankingPlatform.from(virtualSourceURL: book.primaryOrigin.sourceURL)?.virtualSource()
+            ?? JinjiangRankingProvider.virtualSource()
         return .autoMatchFreeSource(
             searchBook: book.toSearchBook(using: book.primaryOrigin),
-            placeholderSource: JinjiangRankingProvider.virtualSource()
+            placeholderSource: placeholder
         )
     }
 

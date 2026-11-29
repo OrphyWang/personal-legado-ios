@@ -645,6 +645,382 @@ struct RecommendationCatalogTests {
         #expect(verifiedNames == ["慢书4"])
         #expect(lastTripped == 0)
     }
+
+    @Test func qidianQQReadingWeReadQimaoParsersExtractRealFixtures() throws {
+        // 1. 起点 m.qidian.com SSR fixture
+        let qidianHTML = """
+        <div class="y-list__content">
+          <div class="y-list__item" data-index="0">
+            <a href="//m.qidian.com/book/1040765595/" class="_bookItem_1i1u2_93">
+              <img src="https://imgservices-1252317822.image.myqcloud.com/coco/s06272023/b412ecf2.e7k0cq.png"
+                   data-src="//bookcover.yuewen.com/qdbimg/349573/1040765595/180" alt="夜无疆在线阅读">
+              <div class="_bookItemRight_1i1u2_98">
+                <div class="_topTitle_1i1u2_157"><h2 class="_title_1i1u2_355">夜无疆</h2></div>
+                <p class="_bookDesc_1i1u2_103">那一天太阳落下再也没有升起，大世重开。</p>
+                <p class="_subTitle_1i1u2_406">辰东 <em>·</em> 玄幻 <em>·</em> 433.97万字</p>
+              </div>
+            </a>
+          </div>
+        </div>
+        """
+        let qdBooks = QidianRankingProvider.parseRankHTML(qidianHTML, kindTitle: "起点玄幻")
+        #expect(qdBooks.count == 1)
+        #expect(qdBooks[0].name == "夜无疆")
+        #expect(qdBooks[0].author == "辰东")
+        #expect(qdBooks[0].wordCount == "433.97万字")
+        #expect(qdBooks[0].kind == "玄幻")
+        #expect(qdBooks[0].bookURL == "https://m.qidian.com/book/1040765595/")
+        #expect(qdBooks[0].coverURL == "https://bookcover.yuewen.com/qdbimg/349573/1040765595/180")
+        #expect(qdBooks[0].origin == QidianRankingProvider.virtualSourceURL)
+
+        // 2. QQ阅读 book.qq.com SSR fixture + CategoryFilter + cover formula
+        let qqHTML = """
+        <div class="book-large rank-book">
+          <a title="《百花杀》影视原著" href="//book.qq.com/book-detail/61798231" class="wrap">
+            <div class="content">
+              <h4 class="title ypc-link">《百花杀》影视原著</h4>
+              <p class="intro">重生归来执掌风云的古代言情佳作。</p>
+              <p class="other">
+                <object>
+                  <a href="//book.qq.com/book-writer/1001">锦凰</a>
+                  <a href="//book.qq.com/book-cate/30013-30014-0-0-0-0-0-1"> ·宅斗 </a>
+                </object>
+                <span>·完结</span>
+                <span>·188.5万字</span>
+              </p>
+            </div>
+          </a>
+        </div>
+        <div class="book-large rank-book">
+          <a title="全民转职" href="//book.qq.com/book-detail/61313205" class="wrap">
+            <div class="content">
+              <h4 class="title ypc-link">全民转职</h4>
+              <p class="intro">全球转职时代神话降临。</p>
+              <p class="other">
+                <object>
+                  <a href="//book.qq.com/book-writer/1002">晚风吹海狼浪</a>
+                  <a href="//book.qq.com/book-cate/20019-20026-0-0-0-0-0-1"> ·异能 </a>
+                </object>
+                <span>·连载</span>
+                <span>·5.6万字</span>
+              </p>
+            </div>
+          </a>
+        </div>
+        """
+        let qqAll = QQReadingRankingProvider.parseRankHTML(qqHTML, kindTitle: "QQ阅读热销榜")
+        #expect(qqAll.count == 2)
+        #expect(qqAll[0].name == "百花杀")
+        #expect(qqAll[0].author == "锦凰")
+        #expect(qqAll[0].wordCount == "188.5万字")
+        #expect(qqAll[0].kind == "宅斗,完结")
+        #expect(qqAll[0].coverURL == "https://wfqqreader-1252317822.image.myqcloud.com/cover/231/61798231/t6_61798231.jpg")
+        let ancientFilter = QQReadingRankingProvider.CategoryFilter(allowedCategoryIDs: ["30013"], allowedKeywords: ["宅斗", "古言"])
+        let qqFiltered = QQReadingRankingProvider.parseRankHTML(qqHTML, kindTitle: "QQ阅读古言", categoryFilter: ancientFilter)
+        #expect(qqFiltered.count == 1)
+        #expect(qqFiltered[0].name == "百花杀")
+
+        // 3. 微信读书 JSON API fixture + editorial cleanup + onlyCompleted/onlyNovels filters
+        let weReadJSON = """
+        {
+          "books": [
+            {
+              "bookInfo": {
+                "bookId": "22261199",
+                "title": "牧神记（同名国漫原著）",
+                "author": "宅猪著\\n某人 译",
+                "cover": "https://cdn.weread.qq.com/weread/cover/16/t6_22261199.jpg",
+                "intro": "大墟的祖训说，天黑，别出门。",
+                "category": "男生小说-东方玄幻",
+                "finished": 1
+              }
+            },
+            {
+              "bookInfo": {
+                "bookId": "33333333",
+                "title": "青山",
+                "author": "会说话的肘子",
+                "cover": "https://cdn.weread.qq.com/weread/cover/16/t6_33333333.jpg",
+                "intro": "洛城夜幕下的少年奇旅。",
+                "category": "男生小说-东方玄幻",
+                "finished": 0
+              }
+            },
+            {
+              "bookInfo": {
+                "bookId": "44444444",
+                "title": "AI提效（微信读书特别版）",
+                "author": "秋叶",
+                "cover": "https://cdn.weread.qq.com/weread/cover/16/t6_44444444.jpg",
+                "intro": "办公提效工具书。",
+                "category": "计算机-人工智能",
+                "finished": 1
+              }
+            }
+          ]
+        }
+        """
+        let wrNovels = WeReadRankingProvider.parseCategoryJSON(Data(weReadJSON.utf8), kindTitle: "微信读书总榜", onlyCompleted: false, onlyNovels: true)
+        #expect(wrNovels.count == 2)
+        #expect(wrNovels[0].name == "牧神记")
+        #expect(wrNovels[0].author == "宅猪")
+        #expect(wrNovels[0].kind == "东方玄幻,完结")
+        #expect(wrNovels[1].name == "青山")
+        #expect(wrNovels[1].kind == "东方玄幻,连载")
+        let wrCompleted = WeReadRankingProvider.parseCategoryJSON(Data(weReadJSON.utf8), kindTitle: "微信读书完结榜", onlyCompleted: true, onlyNovels: true)
+        #expect(wrCompleted.count == 1)
+        #expect(wrCompleted[0].name == "牧神记")
+
+        // 4. 七猫排行榜 + 书库双模板 fixture
+        let qimaoRankHTML = """
+        <ul>
+          <li class="rank-list-item">
+            <div class="pic"><a href="https://www.qimao.com/shuku/195958/"><img src="https://cdn.qimao.com/cover/195958.jpg"></a></div>
+            <div class="txt">
+              <a href="https://www.qimao.com/shuku/195958/" class="s-book-title">盖世神医</a>
+              <span class="s-book-info">
+                <a href="https://www.qimao.com/zuozhe/test/">狐颜乱语</a>
+                <a href="https://www.qimao.com/shuku/a-203-a-a-a-a-a-click-1/">都市</a>
+                <em>连载中</em>
+                <em>943.62万字</em>
+              </span>
+              <span class="s-book-intro">我是叶秋，能救你的命，也能要你的命！</span>
+              <span class="s-book-update"><a href="/shuku/195958-1/">最近更新 第4602章 霉运之兽</a></span>
+            </div>
+          </li>
+        </ul>
+        """
+        let qmRank = QimaoRankingProvider.parseRankingHTML(qimaoRankHTML, kindTitle: "七猫男频大热")
+        #expect(qmRank.count == 1)
+        #expect(qmRank[0].name == "盖世神医")
+        #expect(qmRank[0].author == "狐颜乱语")
+        #expect(qmRank[0].wordCount == "943.62万字")
+        #expect(qmRank[0].latestChapterTitle == "第4602章 霉运之兽")
+        #expect(qmRank[0].kind == "都市,连载")
+
+        let qimaoShukuHTML = """
+        <ul>
+          <li class="qm-cover-text-item">
+            <img src="https://cdn.wtzw.com/cover/1834789.jpg" class="book-cover-src">
+            <span class="s-tit"><a href="https://www.qimao.com/shuku/1834789/">警报！真龙出狱！</a></span>
+            <a class="s-category">都市高手</a>
+            <em class="s-status">连载中</em>
+            <em class="s-words-num">406.35万字</em>
+            <span class="s-desc">叶楚替兄长顶罪入狱，三年后王者归来。</span>
+            <a class="s-author">红透半边天</a>
+          </li>
+        </ul>
+        """
+        let qmShuku = QimaoRankingProvider.parseShukuHTML(qimaoShukuHTML, kindTitle: "七猫都市")
+        #expect(qmShuku.count == 1)
+        #expect(qmShuku[0].name == "警报！真龙出狱！")
+        #expect(qmShuku[0].author == "红透半边天")
+        #expect(qmShuku[0].wordCount == "406.35万字")
+        #expect(qmShuku[0].coverURL == "https://cdn.wtzw.com/cover/1834789.jpg")
+    }
+
+    @Test func multiPlatformAggregationMergesPlatformsPrefersRealOriginAndFiltersFeed() throws {
+        var freeSource = BookSource(bookSourceUrl: "https://free-hub.example", bookSourceName: "免费书源A")
+        freeSource.customOrder = 5
+        let freeEntry = RecommendationSourceEntry(source: freeSource, kind: ExploreKind(title: "玄幻", url: "/xh"), specificity: 3)
+        let qdEntry = RecommendationSourceEntry(source: OfficialRankingPlatform.qidian.virtualSource(), kind: ExploreKind(title: "起点玄幻", url: OfficialRankingPlatform.qidian.virtualSourceURL), specificity: 3)
+        let qqEntry = RecommendationSourceEntry(source: OfficialRankingPlatform.qqReading.virtualSource(), kind: ExploreKind(title: "QQ阅读玄幻", url: OfficialRankingPlatform.qqReading.virtualSourceURL), specificity: 3)
+        let wrEntry = RecommendationSourceEntry(source: OfficialRankingPlatform.weRead.virtualSource(), kind: ExploreKind(title: "微信读书玄幻", url: OfficialRankingPlatform.weRead.virtualSourceURL), specificity: 3)
+        let qmEntry = RecommendationSourceEntry(source: OfficialRankingPlatform.qimao.virtualSource(), kind: ExploreKind(title: "七猫玄幻", url: OfficialRankingPlatform.qimao.virtualSourceURL), specificity: 3)
+
+        let qdBook = SearchBook(bookURL: "https://m.qidian.com/book/1/", origin: OfficialRankingPlatform.qidian.virtualSourceURL, originName: "起点中文网", type: 0, name: "剑来", author: "烽火戏诸侯")
+        let qqBook = SearchBook(bookURL: "https://book.qq.com/book-detail/1", origin: OfficialRankingPlatform.qqReading.virtualSourceURL, originName: "QQ阅读", type: 0, name: "剑来", author: "烽火戏诸侯")
+        let wrBook = SearchBook(bookURL: "https://weread.qq.com/web/bookDetail/1", origin: OfficialRankingPlatform.weRead.virtualSourceURL, originName: "微信读书", type: 0, name: "剑来", author: "烽火戏诸侯")
+        let freeBook = SearchBook(bookURL: "https://free-hub.example/b/1", origin: freeSource.bookSourceUrl, originName: freeSource.bookSourceName, type: 0, name: "剑来", author: "烽火戏诸侯")
+        let qmBook = SearchBook(bookURL: "https://www.qimao.com/shuku/999/", origin: OfficialRankingPlatform.qimao.virtualSourceURL, originName: "七猫中文网", type: 0, name: "葬神棺", author: "浮生一诺")
+
+        let aggregated = RecommendationAggregator.aggregate(collected: [
+            (qdEntry, [qdBook]),
+            (qqEntry, [qqBook]),
+            (wrEntry, [wrBook]),
+            (freeEntry, [freeBook]),
+            (qmEntry, [qmBook])
+        ])
+
+        let jianlai = try #require(aggregated.first { $0.name == "剑来" })
+        #expect(jianlai.rankedPlatforms == [.qidian, .qqReading, .weRead])
+        #expect(jianlai.primaryOrigin.sourceURL == freeSource.bookSourceUrl)
+        #expect(jianlai.orderedRankedPlatforms(preferringFemaleOrder: false) == [.qidian, .qqReading, .weRead])
+
+        let qdFeed = RecommendationFeedEngine.evaluate(books: aggregated, platformFilter: .qidian)
+        #expect(qdFeed.count(for: .qidian) == 1)
+        #expect(qdFeed.count(for: .qqReading) == 1)
+        #expect(qdFeed.count(for: .weRead) == 1)
+        #expect(qdFeed.count(for: .qimao) == 1)
+        #expect(qdFeed.items.map(\.book.name) == ["剑来"])
+
+        let qmFeed = RecommendationFeedEngine.evaluate(books: aggregated, platformFilter: .qimao)
+        #expect(qmFeed.items.map(\.book.name) == ["葬神棺"])
+
+        // Verify mergeSnapshots unions newly discovered official ranking platforms onto cached books.
+        let cachedBook = RecommendedBook(
+            id: jianlai.id,
+            name: "剑来",
+            author: "烽火戏诸侯",
+            rankedPlatforms: [.qidian],
+            primaryOrigin: jianlai.primaryOrigin,
+            candidateOrigins: [jianlai.primaryOrigin]
+        )
+        let existingSnap = RecommendationCategorySnapshot(categoryID: "xuanhuan", updatedAt: Date(timeIntervalSince1970: 100), books: [cachedBook], attemptedSourceCount: 1, succeededSourceCount: 1)
+        let incomingSnap = RecommendationCategorySnapshot(categoryID: "xuanhuan", updatedAt: Date(timeIntervalSince1970: 200), books: [jianlai], attemptedSourceCount: 4, succeededSourceCount: 4)
+        let merged = RecommendationAggregator.mergeSnapshots(existing: existingSnap, incoming: incomingSnap).merged
+        #expect(merged.books.first?.rankedPlatforms == [.qidian, .qqReading, .weRead])
+    }
+
+    @Test func legacyJinjiangCodableMigratesIntoRankedPlatforms() throws {
+        let legacyJSON = """
+        {
+          "id": "天官赐福\\u0000墨香铜臭",
+          "name": "天官赐福",
+          "author": "墨香铜臭",
+          "serialStatus": "completed",
+          "isJinjiangRanked": true,
+          "primaryOrigin": {
+            "sourceURL": "https://free.example",
+            "sourceName": "免费源",
+            "bookURL": "https://free.example/1",
+            "kindTitle": "纯爱"
+          },
+          "candidateOrigins": [
+            {
+              "sourceURL": "https://free.example",
+              "sourceName": "免费源",
+              "bookURL": "https://free.example/1",
+              "kindTitle": "纯爱"
+            }
+          ],
+          "sourceOrder": 1
+        }
+        """
+        let decoded = try JSONDecoder().decode(RecommendedBook.self, from: Data(legacyJSON.utf8))
+        #expect(decoded.isJinjiangRanked == true)
+        #expect(decoded.rankedPlatforms == [.jinjiang])
+
+        var multi = decoded
+        multi.rankedPlatforms.insert(.weRead)
+        let reencoded = try JSONEncoder().encode(multi)
+        let roundTrip = try JSONDecoder().decode(RecommendedBook.self, from: reencoded)
+        #expect(roundTrip.rankedPlatforms == [.jinjiang, .weRead])
+        #expect(roundTrip.isJinjiangRanked == true)
+    }
+
+    @Test func officialRankedVirtualBooksUseFallbackSearchWhileUnrankedSingleSourceDoesNot() async {
+        let transport = MultiPlatformVerifierTransport()
+        var deadSource = BookSource(bookSourceUrl: "https://dead-only.example", bookSourceName: "失效源")
+        deadSource.enabled = true
+        deadSource.ruleBookInfo = .init(name: "$.name", author: "$.author")
+        deadSource.ruleToc = .init(chapterList: "$.chapters", chapterName: "$.title", chapterUrl: "$.url")
+
+        var searchSource = BookSource(bookSourceUrl: "https://fallback-good.example", bookSourceName: "搜索好源")
+        searchSource.enabled = true
+        searchSource.searchUrl = "https://fallback-good.example/search?q={{key}}"
+        searchSource.ruleSearch = .init(bookList: "$.results", name: "$.name", author: "$.author", bookUrl: "$.url")
+        searchSource.ruleBookInfo = .init(name: "$.name", author: "$.author", intro: "$.intro")
+        searchSource.ruleToc = .init(chapterList: "$.chapters", chapterName: "$.title", chapterUrl: "$.url")
+
+        let qidianOrigin = RecommendationOrigin(
+            sourceURL: OfficialRankingPlatform.qidian.virtualSourceURL,
+            sourceName: OfficialRankingPlatform.qidian.displayName,
+            bookURL: "https://m.qidian.com/book/1040765595/",
+            kindTitle: "起点玄幻"
+        )
+        let qidianBook = RecommendedBook(
+            id: RecommendationAggregator.canonicalBookKey(name: "夜无疆", author: "辰东"),
+            name: "夜无疆",
+            author: "辰东",
+            rankedPlatforms: [.qidian],
+            primaryOrigin: qidianOrigin,
+            candidateOrigins: [qidianOrigin]
+        )
+        let unrankedDeadOrigin = RecommendationOrigin(
+            sourceURL: deadSource.bookSourceUrl,
+            sourceName: deadSource.bookSourceName,
+            bookURL: "https://dead-only.example/b/1",
+            kindTitle: "玄幻"
+        )
+        let unrankedDeadBook = RecommendedBook(
+            id: RecommendationAggregator.canonicalBookKey(name: "单源死书", author: "路人"),
+            name: "单源死书",
+            author: "路人",
+            primaryOrigin: unrankedDeadOrigin,
+            candidateOrigins: [unrankedDeadOrigin]
+        )
+
+        let verifier = RecommendationSourceVerifier(
+            bookService: NetworkBookService(transport: transport, networkPolicy: .init(), timeoutCap: 4.5),
+            searchService: BookSearchService(transport: transport, networkPolicy: .init()),
+            maxConcurrent: 4,
+            maxFallbackSearchSources: 5,
+            probeHardDeadline: 3.0,
+            fallbackHardDeadline: 4.0
+        )
+
+        var verified: [VerifiedRecommendationBook] = []
+        var discardedIDs: [String] = []
+        for await event in verifier.verifyBooksStream(
+            categoryID: RecommendationCategory.xuanhuan.id,
+            candidates: [qidianBook, unrankedDeadBook],
+            sources: [deadSource, searchSource]
+        ) {
+            switch event {
+            case .verified(let item): verified.append(item)
+            case .discarded(let id, _, _): discardedIDs.append(id)
+            case .progress: break
+            }
+        }
+
+        #expect(verified.count == 1)
+        #expect(verified[0].recommendedBook.name == "夜无疆")
+        #expect(verified[0].recommendedBook.rankedPlatforms == [.qidian])
+        #expect(verified[0].recommendedBook.primaryOrigin.sourceURL == searchSource.bookSourceUrl)
+        #expect(discardedIDs == [unrankedDeadBook.id])
+        #expect(await transport.searchedQueries().contains("夜无疆"))
+        #expect(!(await transport.searchedQueries().contains("单源死书")))
+    }
+}
+
+private actor MultiPlatformVerifierTransport: HTTPTransport {
+    private var queries: [String] = []
+
+    func searchedQueries() -> [String] { queries }
+
+    func data(for request: URLRequest) async throws -> HTTPResponse {
+        let url = request.url!.absoluteString
+        if url.contains("dead-only.example") {
+            return .init(data: Data(#"{"name":"单源死书","author":"路人","chapters":[]}"#.utf8), statusCode: 200, headers: [:], finalURL: request.url!)
+        }
+        if url.contains("fallback-good.example/search") {
+            let decoded = url.removingPercentEncoding ?? url
+            if let q = decoded.components(separatedBy: "q=").last {
+                queries.append(q)
+            }
+            if decoded.contains("夜无疆") {
+                let found = #"{"results":[{"name":"夜无疆","author":"辰东","url":"https://fallback-good.example/b/ywj"}]}"#
+                return .init(data: Data(found.utf8), statusCode: 200, headers: [:], finalURL: request.url!)
+            }
+            return .init(data: Data(#"{"results":[]}"#.utf8), statusCode: 200, headers: [:], finalURL: request.url!)
+        }
+        if url.contains("fallback-good.example/b/ywj") {
+            let ok = """
+            {
+              "name": "夜无疆",
+              "author": "辰东",
+              "intro": "那一天太阳落下再也没有升起。",
+              "chapters": [
+                {"title": "第一章 黎明前", "url": "https://fallback-good.example/c/1"},
+                {"title": "第二章 启程", "url": "https://fallback-good.example/c/2"}
+              ]
+            }
+            """
+            return .init(data: Data(ok.utf8), statusCode: 200, headers: [:], finalURL: request.url!)
+        }
+        throw URLError(.fileDoesNotExist)
+    }
 }
 
 private actor TimeoutRecoveryTransport: HTTPTransport {

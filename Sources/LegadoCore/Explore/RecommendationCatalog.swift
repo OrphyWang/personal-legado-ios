@@ -181,6 +181,122 @@ public enum RecommendationBookStatus: String, CaseIterable, Codable, Equatable, 
     }
 }
 
+public enum OfficialRankingPlatform: String, CaseIterable, Identifiable, Codable, Hashable, Sendable {
+    case qidian = "qidian"
+    case qqReading = "qq_reading"
+    case weRead = "weread"
+    case qimao = "qimao"
+    case jinjiang = "jinjiang"
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .qidian: return "起点中文网"
+        case .qqReading: return "QQ阅读"
+        case .weRead: return "微信读书"
+        case .qimao: return "七猫中文网"
+        case .jinjiang: return "晋江文学城"
+        }
+    }
+
+    public var shortName: String {
+        switch self {
+        case .qidian: return "起点"
+        case .qqReading: return "QQ阅读"
+        case .weRead: return "微信读书"
+        case .qimao: return "七猫"
+        case .jinjiang: return "晋江"
+        }
+    }
+
+    public var badgeTitle: String {
+        switch self {
+        case .qidian: return "起点榜"
+        case .qqReading: return "QQ阅读榜"
+        case .weRead: return "微信读书榜"
+        case .qimao: return "七猫榜"
+        case .jinjiang: return "晋江榜"
+        }
+    }
+
+    public var virtualSourceURL: String {
+        switch self {
+        case .qidian: return "qidian://ranking"
+        case .qqReading: return "qqreading://ranking"
+        case .weRead: return "weread://ranking"
+        case .qimao: return "qimao://ranking"
+        case .jinjiang: return "jinjiang://ranking"
+        }
+    }
+
+    public var accessibilityFilterID: String {
+        switch self {
+        case .qidian: return "recommend.filter.qidian"
+        case .qqReading: return "recommend.filter.qqreading"
+        case .weRead: return "recommend.filter.weread"
+        case .qimao: return "recommend.filter.qimao"
+        case .jinjiang: return "recommend.filter.jinjiang"
+        }
+    }
+
+    public func virtualSource() -> BookSource {
+        var source = BookSource(bookSourceUrl: virtualSourceURL, bookSourceName: displayName)
+        source.customOrder = Int.max - 1
+        source.bookSourceType = 0
+        return source
+    }
+
+    public static func from(virtualSourceURL: String) -> OfficialRankingPlatform? {
+        allCases.first { $0.virtualSourceURL == virtualSourceURL }
+    }
+
+    public static func isVirtualSourceURL(_ sourceURL: String) -> Bool {
+        from(virtualSourceURL: sourceURL) != nil
+    }
+
+    public func supports(_ category: RecommendationCategory) -> Bool {
+        switch self {
+        case .qidian:
+            return category.id == RecommendationCategory.rankings.id
+                || category.section == .maleAndGeneral
+        case .qqReading:
+            return category.id != RecommendationCategory.danmei.id
+                && category.id != RecommendationCategory.baihe.id
+        case .weRead:
+            return category.id != RecommendationCategory.baihe.id
+        case .qimao:
+            return category.id != RecommendationCategory.danmei.id
+                && category.id != RecommendationCategory.baihe.id
+        case .jinjiang:
+            return category.section == .femaleAndRomance
+        }
+    }
+
+    public static func displayOrder(for category: RecommendationCategory) -> [OfficialRankingPlatform] {
+        if category.section == .femaleAndRomance {
+            return [.jinjiang, .qqReading, .weRead, .qimao, .qidian]
+        }
+        return [.qidian, .qqReading, .weRead, .qimao, .jinjiang]
+    }
+
+    public static func supportedPlatforms(for category: RecommendationCategory) -> [OfficialRankingPlatform] {
+        displayOrder(for: category).filter { $0.supports(category) }
+    }
+
+    public static func cardBadgeSummary(for category: RecommendationCategory) -> String? {
+        let supported = supportedPlatforms(for: category)
+        guard !supported.isEmpty else { return nil }
+        if supported.count == 1 {
+            return "含\(supported[0].badgeTitle)"
+        }
+        if supported.count == 2 {
+            return "\(supported[0].shortName)/\(supported[1].shortName)榜"
+        }
+        return "\(supported[0].shortName)等\(supported.count)榜"
+    }
+}
+
 public struct RecommendedBook: Identifiable, Codable, Equatable, Sendable {
     public var id: String
     public var name: String
@@ -191,10 +307,32 @@ public struct RecommendedBook: Identifiable, Codable, Equatable, Sendable {
     public var latestChapterTitle: String?
     public var wordCount: String?
     public var serialStatus: RecommendationBookStatus
-    public var isJinjiangRanked: Bool
+    public var rankedPlatforms: Set<OfficialRankingPlatform>
     public var primaryOrigin: RecommendationOrigin
     public var candidateOrigins: [RecommendationOrigin]
     public var sourceOrder: Int
+
+    public var isJinjiangRanked: Bool {
+        get { rankedPlatforms.contains(.jinjiang) }
+        set {
+            if newValue {
+                rankedPlatforms.insert(.jinjiang)
+            } else {
+                rankedPlatforms.remove(.jinjiang)
+            }
+        }
+    }
+
+    public var isOfficialRanked: Bool {
+        !rankedPlatforms.isEmpty
+    }
+
+    public func orderedRankedPlatforms(preferringFemaleOrder: Bool = false) -> [OfficialRankingPlatform] {
+        let order: [OfficialRankingPlatform] = preferringFemaleOrder
+            ? [.jinjiang, .qqReading, .weRead, .qimao, .qidian]
+            : [.qidian, .qqReading, .weRead, .qimao, .jinjiang]
+        return order.filter { rankedPlatforms.contains($0) }
+    }
 
     public init(
         id: String,
@@ -207,6 +345,7 @@ public struct RecommendedBook: Identifiable, Codable, Equatable, Sendable {
         wordCount: String? = nil,
         serialStatus: RecommendationBookStatus = .unknown,
         isJinjiangRanked: Bool = false,
+        rankedPlatforms: Set<OfficialRankingPlatform> = [],
         primaryOrigin: RecommendationOrigin,
         candidateOrigins: [RecommendationOrigin],
         sourceOrder: Int = 0
@@ -220,14 +359,19 @@ public struct RecommendedBook: Identifiable, Codable, Equatable, Sendable {
         self.latestChapterTitle = latestChapterTitle
         self.wordCount = wordCount
         self.serialStatus = serialStatus
-        self.isJinjiangRanked = isJinjiangRanked
+        var mergedPlatforms = rankedPlatforms
+        if isJinjiangRanked {
+            mergedPlatforms.insert(.jinjiang)
+        }
+        self.rankedPlatforms = mergedPlatforms
         self.primaryOrigin = primaryOrigin
         self.candidateOrigins = candidateOrigins
         self.sourceOrder = sourceOrder
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, author, coverURL, intro, kind, latestChapterTitle, wordCount, serialStatus, isJinjiangRanked
+        case id, name, author, coverURL, intro, kind, latestChapterTitle, wordCount, serialStatus
+        case isJinjiangRanked, rankedPlatforms
         case primaryOrigin, candidateOrigins, sourceOrder
     }
 
@@ -242,10 +386,34 @@ public struct RecommendedBook: Identifiable, Codable, Equatable, Sendable {
         latestChapterTitle = try c.decodeIfPresent(String.self, forKey: .latestChapterTitle)
         wordCount = try c.decodeIfPresent(String.self, forKey: .wordCount)
         serialStatus = try c.decodeIfPresent(RecommendationBookStatus.self, forKey: .serialStatus) ?? .unknown
-        isJinjiangRanked = try c.decodeIfPresent(Bool.self, forKey: .isJinjiangRanked) ?? false
+        var platforms = try c.decodeIfPresent(Set<OfficialRankingPlatform>.self, forKey: .rankedPlatforms) ?? []
+        if try c.decodeIfPresent(Bool.self, forKey: .isJinjiangRanked) == true {
+            platforms.insert(.jinjiang)
+        }
+        rankedPlatforms = platforms
         primaryOrigin = try c.decode(RecommendationOrigin.self, forKey: .primaryOrigin)
         candidateOrigins = try c.decode([RecommendationOrigin].self, forKey: .candidateOrigins)
         sourceOrder = try c.decodeIfPresent(Int.self, forKey: .sourceOrder) ?? 0
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(name, forKey: .name)
+        try c.encode(author, forKey: .author)
+        try c.encodeIfPresent(coverURL, forKey: .coverURL)
+        try c.encodeIfPresent(intro, forKey: .intro)
+        try c.encodeIfPresent(kind, forKey: .kind)
+        try c.encodeIfPresent(latestChapterTitle, forKey: .latestChapterTitle)
+        try c.encodeIfPresent(wordCount, forKey: .wordCount)
+        try c.encode(serialStatus, forKey: .serialStatus)
+        try c.encode(isJinjiangRanked, forKey: .isJinjiangRanked)
+        if !rankedPlatforms.isEmpty {
+            try c.encode(rankedPlatforms, forKey: .rankedPlatforms)
+        }
+        try c.encode(primaryOrigin, forKey: .primaryOrigin)
+        try c.encode(candidateOrigins, forKey: .candidateOrigins)
+        try c.encode(sourceOrder, forKey: .sourceOrder)
     }
 
     public var recommendCount: Int {
@@ -1131,9 +1299,1150 @@ public struct JinjiangRankingProvider: Sendable {
     }
 }
 
+enum OfficialRankingHelpers {
+    static let mobileUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
+    static let desktopUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+
+    private static let trailingMediaRegex = try! NSRegularExpression(
+        pattern: #"[\s\-—–|·]*(?:同名)?(?:影视|电视剧|国漫|动漫|动画|网剧|电影)原著\s*$"#
+    )
+    private static let trailingEditorialBracketRegex = try! NSRegularExpression(
+        pattern: #"\s*[（(\[【][^）)\]】]{1,40}[）)\]】]\s*$"#
+    )
+    private static let editorialBracketKeywords = [
+        "原著", "又名", "全集", "全册", "特别版", "珍藏版", "典藏版", "修订版", "周年版",
+        "果麦", "诺贝尔", "茅盾文学奖", "主演", "热播", "同名", "精装", "套装", "合集", "删减", "册"
+    ]
+
+    static func normalizeURL(_ raw: String, defaultHost: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        if trimmed.hasPrefix("https://") || trimmed.hasPrefix("http://") {
+            return trimmed
+        }
+        if trimmed.hasPrefix("//") {
+            return "https:\(trimmed)"
+        }
+        if trimmed.hasPrefix("/") {
+            return "https://\(defaultHost)\(trimmed)"
+        }
+        return "https://\(defaultHost)/\(trimmed)"
+    }
+
+    static func cleanEditorialTitle(_ raw: String) -> String {
+        var value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty else { return "" }
+
+        var changed = true
+        while changed {
+            changed = false
+            let fullRange = NSRange(value.startIndex..., in: value)
+            let strippedMedia = trailingMediaRegex.stringByReplacingMatches(
+                in: value,
+                range: fullRange,
+                withTemplate: ""
+            ).trimmingCharacters(in: .whitespacesAndNewlines)
+            if strippedMedia != value, !strippedMedia.isEmpty {
+                value = strippedMedia
+                changed = true
+            }
+
+            if value.hasPrefix("《") && value.hasSuffix("》") && value.count > 2 {
+                value = String(value.dropFirst().dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
+                changed = true
+            }
+
+            let bracketRange = NSRange(value.startIndex..., in: value)
+            if let match = trailingEditorialBracketRegex.firstMatch(in: value, range: bracketRange),
+               let swiftRange = Range(match.range, in: value) {
+                let suffix = String(value[swiftRange])
+                if editorialBracketKeywords.contains(where: { suffix.contains($0) }) {
+                    let candidate = String(value[..<swiftRange.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !candidate.isEmpty {
+                        value = candidate
+                        changed = true
+                    }
+                }
+            }
+        }
+        return value.isEmpty ? raw.trimmingCharacters(in: .whitespacesAndNewlines) : value
+    }
+
+    static func cleanEditorialAuthor(_ raw: String) -> String {
+        let firstLine = raw
+            .components(separatedBy: CharacterSet.newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first(where: { !$0.isEmpty }) ?? ""
+        var value = firstLine
+        if value.hasSuffix("著") && value.count >= 3 {
+            value = String(value.dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return value
+    }
+
+    static func yearMonthString(monthsBack: Int, from now: Date = Date()) -> String {
+        let calendar = Calendar(identifier: .gregorian)
+        let target = calendar.date(byAdding: .month, value: -max(monthsBack, 0), to: now) ?? now
+        let comps = calendar.dateComponents([.year, .month], from: target)
+        let year = comps.year ?? 2026
+        let month = comps.month ?? 1
+        return String(format: "%04d%02d", year, month)
+    }
+
+    static func firstDigits(matching regex: NSRegularExpression, in text: String) -> String? {
+        guard let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+              match.numberOfRanges > 1,
+              let range = Range(match.range(at: 1), in: text) else { return nil }
+        let digits = String(text[range])
+        return digits.isEmpty ? nil : digits
+    }
+}
+
+public struct QidianRankingProvider: Sendable {
+    public static let virtualSourceURL = OfficialRankingPlatform.qidian.virtualSourceURL
+    public static let virtualSourceName = OfficialRankingPlatform.qidian.displayName
+
+    private let transport: any HTTPTransport
+    private let timeout: TimeInterval
+
+    public init(
+        transport: any HTTPTransport = URLSessionHTTPTransport.shared,
+        timeout: TimeInterval = 8.0
+    ) {
+        self.transport = transport
+        self.timeout = timeout
+    }
+
+    public static func supports(_ category: RecommendationCategory) -> Bool {
+        OfficialRankingPlatform.qidian.supports(category)
+    }
+
+    public static func virtualSource() -> BookSource {
+        OfficialRankingPlatform.qidian.virtualSource()
+    }
+
+    public func fetch(category: RecommendationCategory, page: Int = 1, now: Date = Date()) async -> [SearchBook] {
+        guard Self.supports(category) else { return [] }
+        let targetPage = max(page, 1)
+        let specs = Self.endpointSpecs(for: category, page: targetPage, now: now)
+        guard !specs.isEmpty else { return [] }
+
+        var collected: [SearchBook] = []
+        await withTaskGroup(of: [SearchBook].self) { group in
+            for spec in specs {
+                group.addTask {
+                    await fetchSpec(spec)
+                }
+            }
+            for await batch in group {
+                collected.append(contentsOf: batch)
+            }
+        }
+        return collected
+    }
+
+    private struct EndpointSpec: Sendable {
+        let urlString: String
+        let kindTitle: String
+    }
+
+    private static func endpointSpecs(for category: RecommendationCategory, page: Int, now: Date) -> [EndpointSpec] {
+        let monthsBack = min(max(page - 1, 1), 11)
+        let historyYM = OfficialRankingHelpers.yearMonthString(monthsBack: monthsBack, from: now)
+
+        if category.id == RecommendationCategory.rankings.id {
+            if page == 1 {
+                return [
+                    EndpointSpec(urlString: "https://m.qidian.com/rank/yuepiao/catid-1/", kindTitle: "起点月票榜"),
+                    EndpointSpec(urlString: "https://m.qidian.com/rank/hotsales/catid-1/", kindTitle: "起点畅销榜"),
+                    EndpointSpec(urlString: "https://m.qidian.com/rank/readindex/catid-1/", kindTitle: "起点阅读榜")
+                ]
+            }
+            var specs = [
+                EndpointSpec(urlString: "https://m.qidian.com/rank/yuepiao/catid-1/\(historyYM)/", kindTitle: "起点月票榜")
+            ]
+            if page == 2 {
+                specs.append(EndpointSpec(urlString: "https://m.qidian.com/rank/newbook/catid-1/", kindTitle: "起点新书榜"))
+            }
+            return specs
+        }
+
+        let catPairs: [(id: String, title: String)]
+        switch category.id {
+        case RecommendationCategory.xuanhuan.id:
+            catPairs = [("21", "起点玄幻"), ("1", "起点奇幻")]
+        case RecommendationCategory.xianxia.id:
+            catPairs = [("22", "起点仙侠"), ("2", "起点武侠")]
+        case RecommendationCategory.urban.id:
+            catPairs = [("4", "起点都市"), ("15", "起点现实")]
+        case RecommendationCategory.history.id:
+            catPairs = [("5", "起点历史"), ("6", "起点军事")]
+        case RecommendationCategory.scifi.id:
+            catPairs = [("9", "起点科幻"), ("20109", "起点诸天")]
+        case RecommendationCategory.gaming.id:
+            catPairs = [("7", "起点游戏"), ("8", "起点体育")]
+        case RecommendationCategory.mystery.id:
+            catPairs = [("10", "起点悬疑")]
+        case RecommendationCategory.lightnovel.id:
+            catPairs = [("12", "起点轻小说")]
+        default:
+            return []
+        }
+
+        if page == 1 {
+            var specs: [EndpointSpec] = []
+            if let primary = catPairs.first {
+                specs.append(EndpointSpec(urlString: "https://m.qidian.com/rank/yuepiao/catid\(primary.id)/", kindTitle: primary.title))
+                specs.append(EndpointSpec(urlString: "https://m.qidian.com/rank/hotsales/catid\(primary.id)/", kindTitle: primary.title))
+            }
+            for secondary in catPairs.dropFirst() {
+                specs.append(EndpointSpec(urlString: "https://m.qidian.com/rank/yuepiao/catid\(secondary.id)/", kindTitle: secondary.title))
+            }
+            return specs
+        }
+
+        return catPairs.map { pair in
+            EndpointSpec(
+                urlString: "https://m.qidian.com/rank/yuepiao/catid\(pair.id)/\(historyYM)/",
+                kindTitle: pair.title
+            )
+        }
+    }
+
+    private func fetchSpec(_ spec: EndpointSpec) async -> [SearchBook] {
+        guard let url = URL(string: spec.urlString) else { return [] }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = timeout
+        request.setValue(OfficialRankingHelpers.mobileUserAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue("zh-CN,zh;q=0.9", forHTTPHeaderField: "Accept-Language")
+        do {
+            let response = try await transport.data(for: request)
+            guard response.statusCode == 200, !response.data.isEmpty else { return [] }
+            return Self.parseRankHTML(response.decodedText, kindTitle: spec.kindTitle)
+        } catch {
+            return []
+        }
+    }
+
+    public static func parseRankHTML(_ html: String, kindTitle: String) -> [SearchBook] {
+        guard let doc = try? SwiftSoup.parse(html) else { return [] }
+        let items: Elements
+        if let listItems = try? doc.select("div.y-list__item"), !listItems.isEmpty() {
+            items = listItems
+        } else if let anchorItems = try? doc.select("a[href*=/book/]"), !anchorItems.isEmpty() {
+            items = anchorItems
+        } else {
+            return []
+        }
+
+        var books: [SearchBook] = []
+        books.reserveCapacity(items.size())
+        var seenURLs = Set<String>()
+
+        for item in items.array() {
+            let link: Element
+            if item.tagName().lowercased() == "a" {
+                link = item
+            } else if let found = try? item.select("a[href*=/book/]").first() {
+                link = found
+            } else {
+                continue
+            }
+
+            let rawHref = ((try? link.attr("href")) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let bookURL = OfficialRankingHelpers.normalizeURL(rawHref, defaultHost: "m.qidian.com")
+            guard !bookURL.isEmpty, seenURLs.insert(bookURL).inserted else { continue }
+
+            let rawTitle = ((try? link.select("h2").first()?.text()) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !rawTitle.isEmpty else { continue }
+
+            var coverURL: String?
+            if let img = try? link.select("img").first() {
+                let dataSrc = ((try? img.attr("data-src")) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let src = ((try? img.attr("src")) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let chosen = !dataSrc.isEmpty ? dataSrc : src
+                let normalized = OfficialRankingHelpers.normalizeURL(chosen, defaultHost: "bookcover.yuewen.com")
+                if !normalized.isEmpty, !normalized.contains("b412ecf2") {
+                    coverURL = normalized
+                }
+            }
+
+            let intro = ((try? link.select("p[class*=bookDesc]").first()?.text()) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+
+            var author = ""
+            var categoryTag = ""
+            var wordCount: String?
+            let metaText = ((try? link.select("p[class*=subTitle]").first()?.text()) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !metaText.isEmpty {
+                let parts = metaText
+                    .components(separatedBy: "·")
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty }
+                if let first = parts.first {
+                    author = first
+                }
+                for part in parts.dropFirst() {
+                    if part.contains("字") || part.contains("万") {
+                        wordCount = part
+                    } else if categoryTag.isEmpty {
+                        categoryTag = part
+                    }
+                }
+            }
+
+            var book = SearchBook(
+                bookURL: bookURL,
+                origin: virtualSourceURL,
+                originName: virtualSourceName,
+                type: 0,
+                name: rawTitle,
+                author: author
+            )
+            book.coverURL = coverURL
+            book.intro = intro.isEmpty ? nil : intro
+            book.wordCount = wordCount
+            book.kind = categoryTag.isEmpty ? kindTitle : categoryTag
+            book.originOrder = Int.max - 1
+            books.append(book)
+        }
+        return books
+    }
+}
+
+public struct QQReadingRankingProvider: Sendable {
+    public static let virtualSourceURL = OfficialRankingPlatform.qqReading.virtualSourceURL
+    public static let virtualSourceName = OfficialRankingPlatform.qqReading.displayName
+
+    private static let bookIDRegex = try! NSRegularExpression(pattern: #"/book-detail/(\d+)"#)
+    private static let cateIDRegex = try! NSRegularExpression(pattern: #"/book-cate/(\d+)-"#)
+
+    public struct CategoryFilter: Sendable {
+        public let allowedCategoryIDs: Set<String>
+        public let allowedKeywords: [String]
+
+        public init(allowedCategoryIDs: Set<String>, allowedKeywords: [String]) {
+            self.allowedCategoryIDs = allowedCategoryIDs
+            self.allowedKeywords = allowedKeywords
+        }
+
+        func matches(categoryID: String?, categoryName: String) -> Bool {
+            if let categoryID, allowedCategoryIDs.contains(categoryID) {
+                return true
+            }
+            if !categoryName.isEmpty, allowedKeywords.contains(where: { categoryName.contains($0) }) {
+                return true
+            }
+            return false
+        }
+    }
+
+    private let transport: any HTTPTransport
+    private let timeout: TimeInterval
+
+    public init(
+        transport: any HTTPTransport = URLSessionHTTPTransport.shared,
+        timeout: TimeInterval = 8.0
+    ) {
+        self.transport = transport
+        self.timeout = timeout
+    }
+
+    public static func supports(_ category: RecommendationCategory) -> Bool {
+        OfficialRankingPlatform.qqReading.supports(category)
+    }
+
+    public static func virtualSource() -> BookSource {
+        OfficialRankingPlatform.qqReading.virtualSource()
+    }
+
+    public static func coverURL(forBookID bid: String) -> String? {
+        guard let numeric = Int(bid), numeric > 0 else { return nil }
+        return "https://wfqqreader-1252317822.image.myqcloud.com/cover/\(numeric % 1000)/\(bid)/t6_\(bid).jpg"
+    }
+
+    public func fetch(category: RecommendationCategory, page: Int = 1) async -> [SearchBook] {
+        guard Self.supports(category) else { return [] }
+        let targetPage = max(page, 1)
+        let specs = Self.endpointSpecs(for: category, page: targetPage)
+        guard !specs.isEmpty else { return [] }
+
+        var collected: [SearchBook] = []
+        await withTaskGroup(of: [SearchBook].self) { group in
+            for spec in specs {
+                group.addTask {
+                    await fetchSpec(spec)
+                }
+            }
+            for await batch in group {
+                collected.append(contentsOf: batch)
+            }
+        }
+        return collected
+    }
+
+    private struct EndpointSpec: Sendable {
+        let urlString: String
+        let kindTitle: String
+        let forcedStatus: String?
+        let filter: CategoryFilter?
+    }
+
+    private static func rankURL(slug: String, page: Int) -> String {
+        let clamped = min(max(page, 1), 7)
+        if clamped == 1 {
+            return "https://book.qq.com/book-rank/\(slug)/cycle-1"
+        }
+        return "https://book.qq.com/book-rank/\(slug)/cycle-1-\(clamped)"
+    }
+
+    private static func cateURL(categoryID: String, sort: Int = 0, page: Int) -> String {
+        "https://book.qq.com/book-cate/\(categoryID)-0-0-0-0-0-\(sort)-\(max(page, 1))"
+    }
+
+    private static func endpointSpecs(for category: RecommendationCategory, page: Int) -> [EndpointSpec] {
+        switch category.id {
+        case RecommendationCategory.rankings.id:
+            return [
+                EndpointSpec(urlString: rankURL(slug: "male-sell", page: page), kindTitle: "QQ阅读热销榜", forcedStatus: nil, filter: nil),
+                EndpointSpec(urlString: rankURL(slug: "male-god", page: page), kindTitle: "QQ阅读大神榜", forcedStatus: nil, filter: nil),
+                EndpointSpec(urlString: rankURL(slug: "female-sell", page: page), kindTitle: "QQ阅读女频热销", forcedStatus: nil, filter: nil)
+            ]
+        case RecommendationCategory.completed.id:
+            return [
+                EndpointSpec(urlString: rankURL(slug: "male-finish", page: page), kindTitle: "QQ阅读完本榜", forcedStatus: "完结", filter: nil),
+                EndpointSpec(urlString: rankURL(slug: "female-finish", page: page), kindTitle: "QQ阅读女频完本", forcedStatus: "完结", filter: nil)
+            ]
+        case RecommendationCategory.xuanhuan.id:
+            let filter = CategoryFilter(allowedCategoryIDs: ["20001", "20005"], allowedKeywords: ["玄幻", "奇幻", "异界", "魔法", "王朝"])
+            return [
+                EndpointSpec(urlString: cateURL(categoryID: "20001", sort: 0, page: page), kindTitle: "QQ阅读玄幻", forcedStatus: nil, filter: nil),
+                EndpointSpec(urlString: cateURL(categoryID: "20005", sort: 1, page: page), kindTitle: "QQ阅读奇幻", forcedStatus: nil, filter: nil),
+                EndpointSpec(urlString: rankURL(slug: "male-sell", page: page), kindTitle: "QQ阅读玄幻", forcedStatus: nil, filter: filter)
+            ]
+        case RecommendationCategory.xianxia.id:
+            let filter = CategoryFilter(allowedCategoryIDs: ["20010", "20014"], allowedKeywords: ["武侠", "仙侠", "修真", "修仙", "幻修", "神话", "洪荒", "剑道"])
+            return [
+                EndpointSpec(urlString: rankURL(slug: "male-sell", page: page), kindTitle: "QQ阅读仙侠", forcedStatus: nil, filter: filter),
+                EndpointSpec(urlString: rankURL(slug: "male-god", page: page), kindTitle: "QQ阅读仙侠", forcedStatus: nil, filter: filter),
+                EndpointSpec(urlString: rankURL(slug: "male-finish", page: page), kindTitle: "QQ阅读仙侠", forcedStatus: "完结", filter: filter)
+            ]
+        case RecommendationCategory.urban.id:
+            let filter = CategoryFilter(allowedCategoryIDs: ["20019", "20065"], allowedKeywords: ["都市", "职场", "现实", "生活", "异能", "商战", "娱乐", "官场", "年代"])
+            return [
+                EndpointSpec(urlString: cateURL(categoryID: "20065", sort: 1, page: page), kindTitle: "QQ阅读现实", forcedStatus: nil, filter: nil),
+                EndpointSpec(urlString: rankURL(slug: "male-sell", page: page), kindTitle: "QQ阅读都市", forcedStatus: nil, filter: filter),
+                EndpointSpec(urlString: rankURL(slug: "male-god", page: page), kindTitle: "QQ阅读都市", forcedStatus: nil, filter: filter)
+            ]
+        case RecommendationCategory.history.id:
+            return [
+                EndpointSpec(urlString: cateURL(categoryID: "20028", sort: 0, page: page), kindTitle: "QQ阅读历史", forcedStatus: nil, filter: nil),
+                EndpointSpec(urlString: cateURL(categoryID: "20032", sort: 0, page: page), kindTitle: "QQ阅读军事", forcedStatus: nil, filter: nil)
+            ]
+        case RecommendationCategory.scifi.id:
+            let filter = CategoryFilter(allowedCategoryIDs: ["20042", "20109"], allowedKeywords: ["科幻", "星际", "末世", "机甲", "未来", "诸天", "无限", "时空", "进化"])
+            return [
+                EndpointSpec(urlString: cateURL(categoryID: "20109", sort: 0, page: page), kindTitle: "QQ阅读诸天科幻", forcedStatus: nil, filter: nil),
+                EndpointSpec(urlString: rankURL(slug: "male-sell", page: page), kindTitle: "QQ阅读科幻", forcedStatus: nil, filter: filter),
+                EndpointSpec(urlString: rankURL(slug: "male-god", page: page), kindTitle: "QQ阅读科幻", forcedStatus: nil, filter: filter)
+            ]
+        case RecommendationCategory.gaming.id:
+            return [
+                EndpointSpec(urlString: cateURL(categoryID: "20050", sort: 0, page: page), kindTitle: "QQ阅读游戏", forcedStatus: nil, filter: nil),
+                EndpointSpec(urlString: cateURL(categoryID: "20054", sort: 0, page: page), kindTitle: "QQ阅读体育", forcedStatus: nil, filter: nil)
+            ]
+        case RecommendationCategory.mystery.id:
+            return [
+                EndpointSpec(urlString: cateURL(categoryID: "20037", sort: 0, page: page), kindTitle: "QQ阅读悬疑", forcedStatus: nil, filter: nil)
+            ]
+        case RecommendationCategory.lightnovel.id:
+            return [
+                EndpointSpec(urlString: cateURL(categoryID: "20059", sort: 0, page: page), kindTitle: "QQ阅读轻小说", forcedStatus: nil, filter: nil)
+            ]
+        case RecommendationCategory.ancientRomance.id:
+            let filter = CategoryFilter(allowedCategoryIDs: ["30013"], allowedKeywords: ["古言", "古代", "穿越", "宅斗", "宫斗", "种田", "经商", "权谋", "古典"])
+            return [
+                EndpointSpec(urlString: cateURL(categoryID: "30013", sort: 1, page: page), kindTitle: "QQ阅读古言", forcedStatus: nil, filter: nil),
+                EndpointSpec(urlString: rankURL(slug: "female-sell", page: page), kindTitle: "QQ阅读古言", forcedStatus: nil, filter: filter)
+            ]
+        case RecommendationCategory.modernRomance.id:
+            let filter = CategoryFilter(allowedCategoryIDs: ["30020"], allowedKeywords: ["现言", "现代", "豪门", "总裁", "婚恋", "甜宠", "都市", "职场", "娱乐"])
+            return [
+                EndpointSpec(urlString: cateURL(categoryID: "30020", sort: 0, page: page), kindTitle: "QQ阅读现言", forcedStatus: nil, filter: nil),
+                EndpointSpec(urlString: rankURL(slug: "female-sell", page: page), kindTitle: "QQ阅读现言", forcedStatus: nil, filter: filter)
+            ]
+        case RecommendationCategory.youthRomance.id:
+            let filter = CategoryFilter(allowedCategoryIDs: ["30031", "30001", "30008", "30042"], allowedKeywords: ["青春", "校园", "幻想", "幻情", "快穿", "仙侠", "末世", "兽世", "星际"])
+            return [
+                EndpointSpec(urlString: cateURL(categoryID: "30001", sort: 1, page: page), kindTitle: "QQ阅读幻情", forcedStatus: nil, filter: nil),
+                EndpointSpec(urlString: cateURL(categoryID: "30008", sort: 0, page: page), kindTitle: "QQ阅读女频仙侠", forcedStatus: nil, filter: nil),
+                EndpointSpec(urlString: rankURL(slug: "female-sell", page: page), kindTitle: "QQ阅读青春幻想", forcedStatus: nil, filter: filter)
+            ]
+        default:
+            return []
+        }
+    }
+
+    private func fetchSpec(_ spec: EndpointSpec) async -> [SearchBook] {
+        guard let url = URL(string: spec.urlString) else { return [] }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = timeout
+        request.setValue(OfficialRankingHelpers.desktopUserAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue("zh-CN,zh;q=0.9", forHTTPHeaderField: "Accept-Language")
+        do {
+            let response = try await transport.data(for: request)
+            guard response.statusCode == 200, !response.data.isEmpty else { return [] }
+            return Self.parseRankHTML(
+                response.decodedText,
+                kindTitle: spec.kindTitle,
+                forcedStatus: spec.forcedStatus,
+                categoryFilter: spec.filter
+            )
+        } catch {
+            return []
+        }
+    }
+
+    public static func parseRankHTML(
+        _ html: String,
+        kindTitle: String,
+        forcedStatus: String? = nil,
+        categoryFilter: CategoryFilter? = nil
+    ) -> [SearchBook] {
+        guard let doc = try? SwiftSoup.parse(html),
+              let cards = try? doc.select("div.book-large"), !cards.isEmpty() else { return [] }
+
+        var books: [SearchBook] = []
+        books.reserveCapacity(cards.size())
+        var seenIDs = Set<String>()
+
+        for card in cards.array() {
+            guard let detailLink = try? card.select("a[href*=/book-detail/]").first() else { continue }
+            let href = ((try? detailLink.attr("href")) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let bid = OfficialRankingHelpers.firstDigits(matching: bookIDRegex, in: href),
+                  seenIDs.insert(bid).inserted else { continue }
+
+            let rawTitle = ((try? card.select("h4.title").first()?.text()) ?? (try? detailLink.attr("title")) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let cleanedTitle = OfficialRankingHelpers.cleanEditorialTitle(rawTitle)
+            guard !cleanedTitle.isEmpty else { continue }
+
+            let intro = ((try? card.select("p.intro").first()?.text()) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let author = ((try? card.select("p.other a[href*=/book-writer/]").first()?.text()) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+
+            var categoryTag = ""
+            var categoryID: String?
+            if let cateLink = try? card.select("p.other a[href*=/book-cate/]").first() {
+                categoryTag = ((try? cateLink.text()) ?? "")
+                    .replacingOccurrences(of: "·", with: "")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                let cateHref = (try? cateLink.attr("href")) ?? ""
+                categoryID = OfficialRankingHelpers.firstDigits(matching: cateIDRegex, in: cateHref)
+            }
+
+            if let categoryFilter, !categoryFilter.matches(categoryID: categoryID, categoryName: categoryTag) {
+                continue
+            }
+
+            var statusText = forcedStatus ?? ""
+            var wordCount: String?
+            if let spans = try? card.select("p.other span") {
+                for span in spans.array() {
+                    let text = ((try? span.text()) ?? "")
+                        .replacingOccurrences(of: "·", with: "")
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !text.isEmpty else { continue }
+                    if text.contains("完结") || text.contains("完本") {
+                        statusText = "完结"
+                    } else if text.contains("连载") && statusText.isEmpty {
+                        statusText = "连载"
+                    } else if text.contains("字") || text.contains("万") {
+                        wordCount = text
+                    }
+                }
+            }
+
+            var kindParts: [String] = []
+            if !categoryTag.isEmpty { kindParts.append(categoryTag) }
+            if !statusText.isEmpty { kindParts.append(statusText) }
+
+            var book = SearchBook(
+                bookURL: "https://book.qq.com/book-detail/\(bid)",
+                origin: virtualSourceURL,
+                originName: virtualSourceName,
+                type: 0,
+                name: cleanedTitle,
+                author: author
+            )
+            book.coverURL = Self.coverURL(forBookID: bid)
+            book.intro = intro.isEmpty ? nil : intro
+            book.wordCount = wordCount
+            book.kind = kindParts.isEmpty ? kindTitle : kindParts.joined(separator: ",")
+            book.originOrder = Int.max - 1
+            books.append(book)
+        }
+        return books
+    }
+}
+
+public struct WeReadRankingProvider: Sendable {
+    public static let virtualSourceURL = OfficialRankingPlatform.weRead.virtualSourceURL
+    public static let virtualSourceName = OfficialRankingPlatform.weRead.displayName
+
+    private let transport: any HTTPTransport
+    private let timeout: TimeInterval
+
+    public init(
+        transport: any HTTPTransport = URLSessionHTTPTransport.shared,
+        timeout: TimeInterval = 8.0
+    ) {
+        self.transport = transport
+        self.timeout = timeout
+    }
+
+    public static func supports(_ category: RecommendationCategory) -> Bool {
+        OfficialRankingPlatform.weRead.supports(category)
+    }
+
+    public static func virtualSource() -> BookSource {
+        OfficialRankingPlatform.weRead.virtualSource()
+    }
+
+    public func fetch(category: RecommendationCategory, page: Int = 1) async -> [SearchBook] {
+        guard Self.supports(category) else { return [] }
+        let targetPage = max(page, 1)
+        let specs = Self.endpointSpecs(for: category, page: targetPage)
+        guard !specs.isEmpty else { return [] }
+
+        var collected: [SearchBook] = []
+        await withTaskGroup(of: [SearchBook].self) { group in
+            for spec in specs {
+                group.addTask {
+                    await fetchSpec(spec)
+                }
+            }
+            for await batch in group {
+                collected.append(contentsOf: batch)
+            }
+        }
+        return collected
+    }
+
+    private struct EndpointSpec: Sendable {
+        let urlString: String
+        let kindTitle: String
+        let onlyCompleted: Bool
+        let onlyNovels: Bool
+    }
+
+    private static func apiURL(slug: String, isRank: Bool, page: Int) -> String {
+        let maxIndex = (max(page, 1) - 1) * 20
+        if isRank {
+            return "https://weread.qq.com/web/bookListInCategory/\(slug)?rank=1&maxIndex=\(maxIndex)"
+        }
+        return "https://weread.qq.com/web/bookListInCategory/\(slug)?maxIndex=\(maxIndex)"
+    }
+
+    private static func endpointSpecs(for category: RecommendationCategory, page: Int) -> [EndpointSpec] {
+        switch category.id {
+        case RecommendationCategory.rankings.id:
+            return [
+                EndpointSpec(urlString: apiURL(slug: "general_novel_rising", isRank: true, page: page), kindTitle: "微信读书小说榜", onlyCompleted: false, onlyNovels: false),
+                EndpointSpec(urlString: apiURL(slug: "all", isRank: true, page: page), kindTitle: "微信读书总榜", onlyCompleted: false, onlyNovels: true),
+                EndpointSpec(urlString: apiURL(slug: "hot_search", isRank: true, page: page), kindTitle: "微信读书热搜", onlyCompleted: false, onlyNovels: true)
+            ]
+        case RecommendationCategory.completed.id:
+            return [
+                EndpointSpec(urlString: apiURL(slug: "general_novel_rising", isRank: true, page: page), kindTitle: "微信读书完结榜", onlyCompleted: true, onlyNovels: true),
+                EndpointSpec(urlString: apiURL(slug: "1900001", isRank: false, page: page), kindTitle: "微信读书男频完结", onlyCompleted: true, onlyNovels: false),
+                EndpointSpec(urlString: apiURL(slug: "2000001", isRank: false, page: page), kindTitle: "微信读书女频完结", onlyCompleted: true, onlyNovels: false)
+            ]
+        case RecommendationCategory.xuanhuan.id:
+            return [
+                EndpointSpec(urlString: apiURL(slug: "1900001", isRank: false, page: page), kindTitle: "微信读书玄幻", onlyCompleted: false, onlyNovels: false),
+                EndpointSpec(urlString: apiURL(slug: "1900006", isRank: false, page: page), kindTitle: "微信读书奇幻", onlyCompleted: false, onlyNovels: false)
+            ]
+        case RecommendationCategory.xianxia.id:
+            return [
+                EndpointSpec(urlString: apiURL(slug: "1900003", isRank: false, page: page), kindTitle: "微信读书仙侠武侠", onlyCompleted: false, onlyNovels: false)
+            ]
+        case RecommendationCategory.urban.id:
+            return [
+                EndpointSpec(urlString: apiURL(slug: "1900002", isRank: false, page: page), kindTitle: "微信读书都市", onlyCompleted: false, onlyNovels: false),
+                EndpointSpec(urlString: apiURL(slug: "1900005", isRank: false, page: page), kindTitle: "微信读书异术超能", onlyCompleted: false, onlyNovels: false)
+            ]
+        case RecommendationCategory.history.id:
+            return [
+                EndpointSpec(urlString: apiURL(slug: "1900008", isRank: false, page: page), kindTitle: "微信读书历史架空", onlyCompleted: false, onlyNovels: false),
+                EndpointSpec(urlString: apiURL(slug: "1900013", isRank: false, page: page), kindTitle: "微信读书军事", onlyCompleted: false, onlyNovels: false)
+            ]
+        case RecommendationCategory.scifi.id:
+            return [
+                EndpointSpec(urlString: apiURL(slug: "1900010", isRank: false, page: page), kindTitle: "微信读书科幻", onlyCompleted: false, onlyNovels: false),
+                EndpointSpec(urlString: apiURL(slug: "1900011", isRank: false, page: page), kindTitle: "微信读书时空穿梭", onlyCompleted: false, onlyNovels: false)
+            ]
+        case RecommendationCategory.gaming.id:
+            return [
+                EndpointSpec(urlString: apiURL(slug: "1900009", isRank: false, page: page), kindTitle: "微信读书游戏竞技", onlyCompleted: false, onlyNovels: false)
+            ]
+        case RecommendationCategory.mystery.id:
+            return [
+                EndpointSpec(urlString: apiURL(slug: "1900012", isRank: false, page: page), kindTitle: "微信读书悬疑灵异", onlyCompleted: false, onlyNovels: false)
+            ]
+        case RecommendationCategory.lightnovel.id:
+            return [
+                EndpointSpec(urlString: apiURL(slug: "1900007", isRank: false, page: page), kindTitle: "微信读书同人衍生", onlyCompleted: false, onlyNovels: false)
+            ]
+        case RecommendationCategory.ancientRomance.id:
+            return [
+                EndpointSpec(urlString: apiURL(slug: "2000005", isRank: false, page: page), kindTitle: "微信读书古言", onlyCompleted: false, onlyNovels: false),
+                EndpointSpec(urlString: apiURL(slug: "2000001", isRank: false, page: page), kindTitle: "微信读书穿越架空", onlyCompleted: false, onlyNovels: false)
+            ]
+        case RecommendationCategory.modernRomance.id:
+            return [
+                EndpointSpec(urlString: apiURL(slug: "2000003", isRank: false, page: page), kindTitle: "微信读书现言", onlyCompleted: false, onlyNovels: false),
+                EndpointSpec(urlString: apiURL(slug: "2000002", isRank: false, page: page), kindTitle: "微信读书豪门世家", onlyCompleted: false, onlyNovels: false)
+            ]
+        case RecommendationCategory.danmei.id:
+            return [
+                EndpointSpec(urlString: apiURL(slug: "2000015", isRank: false, page: page), kindTitle: "微信读书纯爱", onlyCompleted: false, onlyNovels: false)
+            ]
+        case RecommendationCategory.youthRomance.id:
+            return [
+                EndpointSpec(urlString: apiURL(slug: "2000011", isRank: false, page: page), kindTitle: "微信读书青春言情", onlyCompleted: false, onlyNovels: false),
+                EndpointSpec(urlString: apiURL(slug: "2000006", isRank: false, page: page), kindTitle: "微信读书快穿", onlyCompleted: false, onlyNovels: false)
+            ]
+        default:
+            return []
+        }
+    }
+
+    private func fetchSpec(_ spec: EndpointSpec) async -> [SearchBook] {
+        guard let url = URL(string: spec.urlString) else { return [] }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = timeout
+        request.setValue(OfficialRankingHelpers.desktopUserAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue("application/json,text/plain,*/*", forHTTPHeaderField: "Accept")
+        request.setValue("zh-CN,zh;q=0.9", forHTTPHeaderField: "Accept-Language")
+        do {
+            let response = try await transport.data(for: request)
+            guard response.statusCode == 200, !response.data.isEmpty else { return [] }
+            return Self.parseCategoryJSON(
+                response.data,
+                kindTitle: spec.kindTitle,
+                onlyCompleted: spec.onlyCompleted,
+                onlyNovels: spec.onlyNovels
+            )
+        } catch {
+            return []
+        }
+    }
+
+    private static func isNovelCategory(_ category: String) -> Bool {
+        let novelMarkers = ["小说", "言情", "玄幻", "仙侠", "武侠", "科幻", "悬疑", "纯爱", "穿越", "快穿", "架空", "同人", "推理"]
+        return novelMarkers.contains { category.contains($0) }
+    }
+
+    public static func parseCategoryJSON(
+        _ data: Data,
+        kindTitle: String,
+        onlyCompleted: Bool = false,
+        onlyNovels: Bool = false
+    ) -> [SearchBook] {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let items = root["books"] as? [[String: Any]] else { return [] }
+
+        var books: [SearchBook] = []
+        books.reserveCapacity(items.count)
+        var seenIDs = Set<String>()
+
+        for item in items {
+            guard let info = item["bookInfo"] as? [String: Any] else { continue }
+            let bookID = String(describing: info["bookId"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !bookID.isEmpty, bookID != "<null>", seenIDs.insert(bookID).inserted else { continue }
+
+            let rawCategory = ((info["category"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if onlyNovels && !rawCategory.isEmpty && !isNovelCategory(rawCategory) {
+                continue
+            }
+
+            let finishedVal = (info["finished"] as? Int) ?? (info["finished"] as? NSNumber)?.intValue
+            if onlyCompleted && finishedVal != 1 {
+                continue
+            }
+
+            let rawTitle = ((info["title"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let cleanedTitle = OfficialRankingHelpers.cleanEditorialTitle(rawTitle)
+            guard !cleanedTitle.isEmpty else { continue }
+
+            let rawAuthor = ((info["author"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let author = OfficialRankingHelpers.cleanEditorialAuthor(rawAuthor)
+            let cover = ((info["cover"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let intro = ((info["intro"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+
+            var compactCategory = rawCategory
+            for prefix in ["男生小说-", "女生小说-", "精品小说-", "历史-", "文学-"] where compactCategory.hasPrefix(prefix) {
+                compactCategory = String(compactCategory.dropFirst(prefix.count))
+                break
+            }
+
+            var kindParts: [String] = []
+            if !compactCategory.isEmpty { kindParts.append(compactCategory) }
+            if let finishedVal {
+                kindParts.append(finishedVal == 1 ? "完结" : "连载")
+            }
+
+            var book = SearchBook(
+                bookURL: "https://weread.qq.com/web/bookDetail/\(bookID)",
+                origin: virtualSourceURL,
+                originName: virtualSourceName,
+                type: 0,
+                name: cleanedTitle,
+                author: author
+            )
+            book.coverURL = cover.hasPrefix("http") ? cover : nil
+            book.intro = intro.isEmpty ? nil : intro
+            book.kind = kindParts.isEmpty ? kindTitle : kindParts.joined(separator: ",")
+            book.originOrder = Int.max - 1
+            books.append(book)
+        }
+        return books
+    }
+}
+
+public struct QimaoRankingProvider: Sendable {
+    public static let virtualSourceURL = OfficialRankingPlatform.qimao.virtualSourceURL
+    public static let virtualSourceName = OfficialRankingPlatform.qimao.displayName
+
+    private let transport: any HTTPTransport
+    private let timeout: TimeInterval
+
+    public init(
+        transport: any HTTPTransport = URLSessionHTTPTransport.shared,
+        timeout: TimeInterval = 8.0
+    ) {
+        self.transport = transport
+        self.timeout = timeout
+    }
+
+    public static func supports(_ category: RecommendationCategory) -> Bool {
+        OfficialRankingPlatform.qimao.supports(category)
+    }
+
+    public static func virtualSource() -> BookSource {
+        OfficialRankingPlatform.qimao.virtualSource()
+    }
+
+    public func fetch(category: RecommendationCategory, page: Int = 1) async -> [SearchBook] {
+        guard Self.supports(category) else { return [] }
+        let targetPage = max(page, 1)
+        let specs = Self.endpointSpecs(for: category, page: targetPage)
+        guard !specs.isEmpty else { return [] }
+
+        var collected: [SearchBook] = []
+        await withTaskGroup(of: [SearchBook].self) { group in
+            for spec in specs {
+                group.addTask {
+                    await fetchSpec(spec)
+                }
+            }
+            for await batch in group {
+                collected.append(contentsOf: batch)
+            }
+        }
+        return collected
+    }
+
+    private struct EndpointSpec: Sendable {
+        let urlString: String
+        let kindTitle: String
+        let isShukuList: Bool
+        let forcedStatus: String?
+    }
+
+    private static func shukuURL(categoryID: String, page: Int) -> String {
+        "https://www.qimao.com/shuku/a-\(categoryID)-a-a-a-a-a-click-\(max(page, 1))/"
+    }
+
+    private static func endpointSpecs(for category: RecommendationCategory, page: Int) -> [EndpointSpec] {
+        switch category.id {
+        case RecommendationCategory.rankings.id:
+            if page == 1 {
+                return [
+                    EndpointSpec(urlString: "https://www.qimao.com/paihang/boy/hot/date/", kindTitle: "七猫男频大热", isShukuList: false, forcedStatus: nil),
+                    EndpointSpec(urlString: "https://www.qimao.com/paihang/girl/hot/date/", kindTitle: "七猫女频大热", isShukuList: false, forcedStatus: nil),
+                    EndpointSpec(urlString: "https://www.qimao.com/paihang/boy/new/date/", kindTitle: "七猫新书榜", isShukuList: false, forcedStatus: nil)
+                ]
+            }
+            var specs = [
+                EndpointSpec(urlString: "https://www.qimao.com/shuku/a-a-a-a-a-a-a-click-\(page)/", kindTitle: "七猫人气榜", isShukuList: true, forcedStatus: nil)
+            ]
+            if page == 2 {
+                specs.append(EndpointSpec(urlString: "https://www.qimao.com/paihang/boy/hot/month/", kindTitle: "七猫男频月榜", isShukuList: false, forcedStatus: nil))
+                specs.append(EndpointSpec(urlString: "https://www.qimao.com/paihang/girl/hot/month/", kindTitle: "七猫女频月榜", isShukuList: false, forcedStatus: nil))
+            }
+            return specs
+        case RecommendationCategory.completed.id:
+            let cycle = page == 1 ? "date" : "month"
+            return [
+                EndpointSpec(urlString: "https://www.qimao.com/paihang/boy/over/\(cycle)/", kindTitle: "七猫男频完结", isShukuList: false, forcedStatus: "完结"),
+                EndpointSpec(urlString: "https://www.qimao.com/paihang/girl/over/\(cycle)/", kindTitle: "七猫女频完结", isShukuList: false, forcedStatus: "完结")
+            ]
+        case RecommendationCategory.xuanhuan.id:
+            return [EndpointSpec(urlString: shukuURL(categoryID: "202", page: page), kindTitle: "七猫玄幻奇幻", isShukuList: true, forcedStatus: nil)]
+        case RecommendationCategory.xianxia.id:
+            return [EndpointSpec(urlString: shukuURL(categoryID: "205", page: page), kindTitle: "七猫武侠仙侠", isShukuList: true, forcedStatus: nil)]
+        case RecommendationCategory.urban.id:
+            return [EndpointSpec(urlString: shukuURL(categoryID: "203", page: page), kindTitle: "七猫都市", isShukuList: true, forcedStatus: nil)]
+        case RecommendationCategory.history.id:
+            return [
+                EndpointSpec(urlString: shukuURL(categoryID: "56", page: page), kindTitle: "七猫历史", isShukuList: true, forcedStatus: nil),
+                EndpointSpec(urlString: shukuURL(categoryID: "60", page: page), kindTitle: "七猫军事", isShukuList: true, forcedStatus: nil)
+            ]
+        case RecommendationCategory.scifi.id:
+            return [EndpointSpec(urlString: shukuURL(categoryID: "64", page: page), kindTitle: "七猫科幻", isShukuList: true, forcedStatus: nil)]
+        case RecommendationCategory.gaming.id:
+            return [
+                EndpointSpec(urlString: shukuURL(categoryID: "75", page: page), kindTitle: "七猫游戏", isShukuList: true, forcedStatus: nil),
+                EndpointSpec(urlString: shukuURL(categoryID: "206", page: page), kindTitle: "七猫体育", isShukuList: true, forcedStatus: nil)
+            ]
+        case RecommendationCategory.mystery.id:
+            return [EndpointSpec(urlString: shukuURL(categoryID: "204", page: page), kindTitle: "七猫奇闻悬疑", isShukuList: true, forcedStatus: nil)]
+        case RecommendationCategory.lightnovel.id:
+            return [EndpointSpec(urlString: shukuURL(categoryID: "207", page: page), kindTitle: "七猫N次元", isShukuList: true, forcedStatus: nil)]
+        case RecommendationCategory.ancientRomance.id:
+            return [EndpointSpec(urlString: shukuURL(categoryID: "2", page: page), kindTitle: "七猫古言", isShukuList: true, forcedStatus: nil)]
+        case RecommendationCategory.modernRomance.id:
+            return [EndpointSpec(urlString: shukuURL(categoryID: "1", page: page), kindTitle: "七猫现言", isShukuList: true, forcedStatus: nil)]
+        case RecommendationCategory.youthRomance.id:
+            return [EndpointSpec(urlString: shukuURL(categoryID: "4", page: page), kindTitle: "七猫幻想言情", isShukuList: true, forcedStatus: nil)]
+        default:
+            return []
+        }
+    }
+
+    private func fetchSpec(_ spec: EndpointSpec) async -> [SearchBook] {
+        guard let url = URL(string: spec.urlString) else { return [] }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = timeout
+        request.setValue(OfficialRankingHelpers.desktopUserAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue("zh-CN,zh;q=0.9", forHTTPHeaderField: "Accept-Language")
+        do {
+            let response = try await transport.data(for: request)
+            guard response.statusCode == 200, !response.data.isEmpty else { return [] }
+            if spec.isShukuList {
+                return Self.parseShukuHTML(response.decodedText, kindTitle: spec.kindTitle, forcedStatus: spec.forcedStatus)
+            }
+            return Self.parseRankingHTML(response.decodedText, kindTitle: spec.kindTitle, forcedStatus: spec.forcedStatus)
+        } catch {
+            return []
+        }
+    }
+
+    public static func parseRankingHTML(_ html: String, kindTitle: String, forcedStatus: String? = nil) -> [SearchBook] {
+        guard let doc = try? SwiftSoup.parse(html),
+              let cards = try? doc.select("li.rank-list-item"), !cards.isEmpty() else { return [] }
+
+        var books: [SearchBook] = []
+        books.reserveCapacity(cards.size())
+        var seenURLs = Set<String>()
+
+        for card in cards.array() {
+            guard let titleLink = try? card.select("a.s-book-title").first() else { continue }
+            let rawName = ((try? titleLink.text()) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let rawHref = ((try? titleLink.attr("href")) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let bookURL = OfficialRankingHelpers.normalizeURL(rawHref, defaultHost: "www.qimao.com")
+            guard !rawName.isEmpty, !bookURL.isEmpty, seenURLs.insert(bookURL).inserted else { continue }
+
+            let coverRaw = ((try? card.select(".pic img").first()?.attr("src")) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let coverURL = OfficialRankingHelpers.normalizeURL(coverRaw, defaultHost: "cdn.qimao.com")
+
+            let author = ((try? card.select("span.s-book-info a[href*=/zuozhe/]").first()?.text()) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            var categories: [String] = []
+            if let cateLinks = try? card.select("span.s-book-info a[href*=/shuku/]") {
+                for el in cateLinks.array() {
+                    let txt = ((try? el.text()) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !txt.isEmpty { categories.append(txt) }
+                }
+            }
+
+            var statusText = forcedStatus ?? ""
+            var wordCount: String?
+            if let ems = try? card.select("span.s-book-info em") {
+                for em in ems.array() {
+                    let txt = ((try? em.text()) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !txt.isEmpty else { continue }
+                    if txt.contains("完结") || txt.contains("完本") {
+                        statusText = "完结"
+                    } else if txt.contains("连载") && statusText.isEmpty {
+                        statusText = "连载"
+                    } else if txt.contains("字") || txt.contains("万") {
+                        wordCount = txt
+                    }
+                }
+            }
+
+            let intro = ((try? card.select("span.s-book-intro").first()?.text()) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            var latestChapter = ((try? card.select("span.s-book-update a").first()?.text()) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if latestChapter.hasPrefix("最近更新") {
+                latestChapter = String(latestChapter.dropFirst(4)).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+
+            var kindParts = categories
+            if !statusText.isEmpty { kindParts.append(statusText) }
+
+            var book = SearchBook(
+                bookURL: bookURL,
+                origin: virtualSourceURL,
+                originName: virtualSourceName,
+                type: 0,
+                name: rawName,
+                author: author
+            )
+            book.coverURL = coverURL.hasPrefix("http") ? coverURL : nil
+            book.intro = intro.isEmpty ? nil : intro
+            book.wordCount = wordCount
+            book.latestChapterTitle = latestChapter.isEmpty ? nil : latestChapter
+            book.kind = kindParts.isEmpty ? kindTitle : kindParts.joined(separator: ",")
+            book.originOrder = Int.max - 1
+            books.append(book)
+        }
+        return books
+    }
+
+    public static func parseShukuHTML(_ html: String, kindTitle: String, forcedStatus: String? = nil) -> [SearchBook] {
+        guard let doc = try? SwiftSoup.parse(html) else { return [] }
+        let cards: Elements
+        if let direct = try? doc.select("li.qm-cover-text-item"), !direct.isEmpty() {
+            cards = direct
+        } else if let fallback = try? doc.select("li:has(span.s-tit a)"), !fallback.isEmpty() {
+            cards = fallback
+        } else {
+            return []
+        }
+
+        var books: [SearchBook] = []
+        books.reserveCapacity(cards.size())
+        var seenURLs = Set<String>()
+
+        for card in cards.array() {
+            guard let titleLink = try? card.select("span.s-tit a").first() else { continue }
+            let rawName = ((try? titleLink.text()) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let rawHref = ((try? titleLink.attr("href")) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let bookURL = OfficialRankingHelpers.normalizeURL(rawHref, defaultHost: "www.qimao.com")
+            guard !rawName.isEmpty, !bookURL.isEmpty, seenURLs.insert(bookURL).inserted else { continue }
+
+            let coverRaw = ((try? card.select("img.book-cover-src").first()?.attr("src"))
+                ?? (try? card.select("img").first()?.attr("src")) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let coverURL = OfficialRankingHelpers.normalizeURL(coverRaw, defaultHost: "cdn.wtzw.com")
+
+            let author = ((try? card.select("a.s-author").first()?.text()) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let categoryTag = ((try? card.select("a.s-category").first()?.text()) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let rawStatus = ((try? card.select("em.s-status").first()?.text()) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let statusText = forcedStatus ?? (rawStatus.contains("完结") || rawStatus.contains("完本") ? "完结" : (rawStatus.contains("连载") ? "连载" : ""))
+            let wordCount = ((try? card.select("em.s-words-num").first()?.text()) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let intro = ((try? card.select("span.s-desc").first()?.text()) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+
+            var kindParts: [String] = []
+            if !categoryTag.isEmpty { kindParts.append(categoryTag) }
+            if !statusText.isEmpty { kindParts.append(statusText) }
+
+            var book = SearchBook(
+                bookURL: bookURL,
+                origin: virtualSourceURL,
+                originName: virtualSourceName,
+                type: 0,
+                name: rawName,
+                author: author
+            )
+            book.coverURL = coverURL.hasPrefix("http") ? coverURL : nil
+            book.intro = intro.isEmpty ? nil : intro
+            book.wordCount = wordCount.isEmpty ? nil : wordCount
+            book.kind = kindParts.isEmpty ? kindTitle : kindParts.joined(separator: ",")
+            book.originOrder = Int.max - 1
+            books.append(book)
+        }
+        return books
+    }
+}
+
+public struct OfficialRankingSuite: Sendable {
+    public let qidian: QidianRankingProvider?
+    public let qqReading: QQReadingRankingProvider?
+    public let weRead: WeReadRankingProvider?
+    public let qimao: QimaoRankingProvider?
+    public let jinjiang: JinjiangRankingProvider?
+
+    public init(
+        qidian: QidianRankingProvider? = nil,
+        qqReading: QQReadingRankingProvider? = nil,
+        weRead: WeReadRankingProvider? = nil,
+        qimao: QimaoRankingProvider? = nil,
+        jinjiang: JinjiangRankingProvider? = nil
+    ) {
+        self.qidian = qidian
+        self.qqReading = qqReading
+        self.weRead = weRead
+        self.qimao = qimao
+        self.jinjiang = jinjiang
+    }
+
+    public static func live(
+        transport: any HTTPTransport = URLSessionHTTPTransport.shared,
+        timeout: TimeInterval = 8.0
+    ) -> OfficialRankingSuite {
+        OfficialRankingSuite(
+            qidian: QidianRankingProvider(transport: transport, timeout: timeout),
+            qqReading: QQReadingRankingProvider(transport: transport, timeout: timeout),
+            weRead: WeReadRankingProvider(transport: transport, timeout: timeout),
+            qimao: QimaoRankingProvider(transport: transport, timeout: timeout),
+            jinjiang: JinjiangRankingProvider(transport: transport, timeout: timeout)
+        )
+    }
+
+    public func activePlatforms(for category: RecommendationCategory) -> [OfficialRankingPlatform] {
+        var list: [OfficialRankingPlatform] = []
+        if qidian != nil, QidianRankingProvider.supports(category) { list.append(.qidian) }
+        if qqReading != nil, QQReadingRankingProvider.supports(category) { list.append(.qqReading) }
+        if weRead != nil, WeReadRankingProvider.supports(category) { list.append(.weRead) }
+        if qimao != nil, QimaoRankingProvider.supports(category) { list.append(.qimao) }
+        if jinjiang != nil, JinjiangRankingProvider.supports(category) { list.append(.jinjiang) }
+        return list
+    }
+
+    public func fetch(platform: OfficialRankingPlatform, category: RecommendationCategory, page: Int) async -> [SearchBook] {
+        switch platform {
+        case .qidian:
+            return await qidian?.fetch(category: category, page: page) ?? []
+        case .qqReading:
+            return await qqReading?.fetch(category: category, page: page) ?? []
+        case .weRead:
+            return await weRead?.fetch(category: category, page: page) ?? []
+        case .qimao:
+            return await qimao?.fetch(category: category, page: page) ?? []
+        case .jinjiang:
+            return await jinjiang?.fetch(category: category, page: page) ?? []
+        }
+    }
+}
+
 public struct RecommendationAggregator: Sendable {
     private let exploreService: BookExploreService
-    private let jinjiangProvider: JinjiangRankingProvider?
+    private let officialRankings: OfficialRankingSuite?
     private let maxConcurrent: Int
     private let perSourceTimeout: TimeInterval
     private let hardDeadline: TimeInterval
@@ -1141,12 +2450,29 @@ public struct RecommendationAggregator: Sendable {
     public init(
         exploreService: BookExploreService = .init(),
         jinjiangProvider: JinjiangRankingProvider? = nil,
+        officialRankings: OfficialRankingSuite? = nil,
         maxConcurrent: Int = 48,
         perSourceTimeout: TimeInterval = 5.0,
         hardDeadline: TimeInterval = 7.0
     ) {
         self.exploreService = exploreService
-        self.jinjiangProvider = jinjiangProvider
+        if let suite = officialRankings {
+            if let jj = jinjiangProvider, suite.jinjiang == nil {
+                self.officialRankings = OfficialRankingSuite(
+                    qidian: suite.qidian,
+                    qqReading: suite.qqReading,
+                    weRead: suite.weRead,
+                    qimao: suite.qimao,
+                    jinjiang: jj
+                )
+            } else {
+                self.officialRankings = suite
+            }
+        } else if let jj = jinjiangProvider {
+            self.officialRankings = OfficialRankingSuite(jinjiang: jj)
+        } else {
+            self.officialRankings = nil
+        }
         self.maxConcurrent = max(maxConcurrent, 1)
         self.perSourceTimeout = perSourceTimeout
         self.hardDeadline = hardDeadline
@@ -1167,8 +2493,8 @@ public struct RecommendationAggregator: Sendable {
         } else {
             entries = allEntries
         }
-        let usesJinjiang = jinjiangProvider != nil && JinjiangRankingProvider.supports(category)
-        let total = entries.count + (usesJinjiang ? 1 : 0)
+        let activePlatforms = officialRankings?.activePlatforms(for: category) ?? []
+        let total = entries.count + activePlatforms.count
         guard total > 0 else {
             return RecommendationCategorySnapshot(
                 categoryID: category.id,
@@ -1189,15 +2515,22 @@ public struct RecommendationAggregator: Sendable {
         await withTaskGroup(of: (RecommendationSourceEntry, [SearchBook]).self) { group in
             var nextIndex = 0
 
-            if let jj = jinjiangProvider, JinjiangRankingProvider.supports(category) {
-                let jjEntry = RecommendationSourceEntry(
-                    source: JinjiangRankingProvider.virtualSource(),
-                    kind: ExploreKind(title: "晋江\(category.title)", url: JinjiangRankingProvider.virtualSourceURL),
-                    specificity: 3
-                )
-                group.addTask {
-                    let books = await jj.fetch(category: category, page: targetPage)
-                    return (jjEntry, books)
+            if let suite = officialRankings {
+                for platform in activePlatforms {
+                    let virtualEntry = RecommendationSourceEntry(
+                        source: platform.virtualSource(),
+                        kind: ExploreKind(title: "\(platform.shortName)\(category.title)", url: platform.virtualSourceURL),
+                        specificity: 3
+                    )
+                    group.addTask {
+                        let books = await fetchOfficialPlatformWithDeadline(
+                            suite: suite,
+                            platform: platform,
+                            category: category,
+                            page: targetPage
+                        )
+                        return (virtualEntry, books)
+                    }
                 }
             }
 
@@ -1246,6 +2579,27 @@ public struct RecommendationAggregator: Sendable {
         )
     }
 
+    private func fetchOfficialPlatformWithDeadline(
+        suite: OfficialRankingSuite,
+        platform: OfficialRankingPlatform,
+        category: RecommendationCategory,
+        page: Int
+    ) async -> [SearchBook] {
+        let deadline = max(hardDeadline, 10.0)
+        return await withTaskGroup(of: [SearchBook]?.self) { group in
+            group.addTask {
+                await suite.fetch(platform: platform, category: category, page: page)
+            }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: UInt64(deadline * 1_000_000_000))
+                return nil
+            }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first ?? []
+        }
+    }
+
     private func fetchEntryWithDeadline(_ entry: RecommendationSourceEntry, page: Int) async -> [SearchBook] {
         let service = exploreService
         let timeout = perSourceTimeout
@@ -1287,7 +2641,7 @@ public struct RecommendationAggregator: Sendable {
             var wordCountEstimate: Double
             var completedVotes: Int
             var serializingVotes: Int
-            var isJinjiangRanked: Bool
+            var rankedPlatforms: Set<OfficialRankingPlatform>
             var primaryOrigin: RecommendationOrigin
             var originsBySource: [String: RecommendationOrigin]
             var bestOrder: Int
@@ -1304,8 +2658,9 @@ public struct RecommendationAggregator: Sendable {
         for (entry, rawBooks) in collected {
             let sourceURL = entry.source.bookSourceUrl
             let sourceName = entry.source.bookSourceName
-            let isJinjiang = sourceURL == JinjiangRankingProvider.virtualSourceURL
-            let order = isJinjiang ? (Int.max - 1) : entry.source.customOrder
+            let officialPlatform = OfficialRankingPlatform.from(virtualSourceURL: sourceURL)
+            let isVirtualOfficial = officialPlatform != nil
+            let order = isVirtualOfficial ? (Int.max - 1) : entry.source.customOrder
 
             for book in rawBooks {
                 let cleanName = cleanDisplayTitle(book.name)
@@ -1345,7 +2700,7 @@ public struct RecommendationAggregator: Sendable {
                 let serVote = parsedStatus == .serializing ? 1 : 0
 
                 if var existing = buckets[key] {
-                    if isJinjiang { existing.isJinjiangRanked = true }
+                    if let officialPlatform { existing.rankedPlatforms.insert(officialPlatform) }
                     let isNewSource = existing.originsBySource[sourceURL] == nil
                     if isNewSource {
                         existing.originsBySource[sourceURL] = origin
@@ -1368,13 +2723,14 @@ public struct RecommendationAggregator: Sendable {
                         existing.wordCount = wc.display
                         existing.wordCountEstimate = wc.estimate
                     }
-                    let existingIsVirtual = existing.primaryOrigin.sourceURL == JinjiangRankingProvider.virtualSourceURL
-                    if !isJinjiang && (existingIsVirtual || order < existing.bestOrder) {
+                    let existingIsVirtual = OfficialRankingPlatform.isVirtualSourceURL(existing.primaryOrigin.sourceURL)
+                    if !isVirtualOfficial && (existingIsVirtual || order < existing.bestOrder) {
                         existing.bestOrder = order
                         existing.primaryOrigin = origin
                     }
                     buckets[key] = existing
                 } else {
+                    let initialPlatforms: Set<OfficialRankingPlatform> = officialPlatform.map { [$0] } ?? []
                     buckets[key] = Bucket(
                         id: key,
                         name: cleanName,
@@ -1389,7 +2745,7 @@ public struct RecommendationAggregator: Sendable {
                         wordCountEstimate: parsedWordCount?.estimate ?? 0,
                         completedVotes: compVote,
                         serializingVotes: serVote,
-                        isJinjiangRanked: isJinjiang,
+                        rankedPlatforms: initialPlatforms,
                         primaryOrigin: origin,
                         originsBySource: [sourceURL: origin],
                         bestOrder: order
@@ -1411,12 +2767,12 @@ public struct RecommendationAggregator: Sendable {
                   let candidates = authoredKeysByName[orphan.normalizedName],
                   candidates.count == 1,
                   var target = buckets[candidates[0]] else { continue }
-            if orphan.isJinjiangRanked { target.isJinjiangRanked = true }
+            target.rankedPlatforms.formUnion(orphan.rankedPlatforms)
             for (srcURL, origin) in orphan.originsBySource where target.originsBySource[srcURL] == nil {
                 target.originsBySource[srcURL] = origin
             }
-            if target.primaryOrigin.sourceURL == JinjiangRankingProvider.virtualSourceURL,
-               orphan.primaryOrigin.sourceURL != JinjiangRankingProvider.virtualSourceURL {
+            if OfficialRankingPlatform.isVirtualSourceURL(target.primaryOrigin.sourceURL),
+               !OfficialRankingPlatform.isVirtualSourceURL(orphan.primaryOrigin.sourceURL) {
                 target.primaryOrigin = orphan.primaryOrigin
                 target.bestOrder = orphan.bestOrder
             }
@@ -1441,8 +2797,8 @@ public struct RecommendationAggregator: Sendable {
             origins.sort { lhs, rhs in
                 if lhs.sourceURL == bucket.primaryOrigin.sourceURL { return true }
                 if rhs.sourceURL == bucket.primaryOrigin.sourceURL { return false }
-                let lVirt = lhs.sourceURL == JinjiangRankingProvider.virtualSourceURL
-                let rVirt = rhs.sourceURL == JinjiangRankingProvider.virtualSourceURL
+                let lVirt = OfficialRankingPlatform.isVirtualSourceURL(lhs.sourceURL)
+                let rVirt = OfficialRankingPlatform.isVirtualSourceURL(rhs.sourceURL)
                 if lVirt != rVirt { return !lVirt }
                 return lhs.sourceName.localizedStandardCompare(rhs.sourceName) == .orderedAscending
             }
@@ -1456,7 +2812,7 @@ public struct RecommendationAggregator: Sendable {
                 latestChapterTitle: bucket.latestChapterTitle,
                 wordCount: bucket.wordCount,
                 serialStatus: bucket.resolvedStatus,
-                isJinjiangRanked: bucket.isJinjiangRanked,
+                rankedPlatforms: bucket.rankedPlatforms,
                 primaryOrigin: bucket.primaryOrigin,
                 candidateOrigins: origins,
                 sourceOrder: bucket.bestOrder
@@ -1697,7 +3053,7 @@ public struct RecommendationAggregator: Sendable {
             }
 
             if var current = booksByID[targetID] {
-                if item.isJinjiangRanked { current.isJinjiangRanked = true }
+                current.rankedPlatforms.formUnion(item.rankedPlatforms)
                 var originsByURL = Dictionary(
                     current.candidateOrigins.map { ($0.sourceURL, $0) },
                     uniquingKeysWith: { first, _ in first }
@@ -1705,8 +3061,8 @@ public struct RecommendationAggregator: Sendable {
                 for origin in item.candidateOrigins where originsByURL[origin.sourceURL] == nil {
                     originsByURL[origin.sourceURL] = origin
                 }
-                let currentIsVirtual = current.primaryOrigin.sourceURL == JinjiangRankingProvider.virtualSourceURL
-                let incomingIsVirtual = item.primaryOrigin.sourceURL == JinjiangRankingProvider.virtualSourceURL
+                let currentIsVirtual = OfficialRankingPlatform.isVirtualSourceURL(current.primaryOrigin.sourceURL)
+                let incomingIsVirtual = OfficialRankingPlatform.isVirtualSourceURL(item.primaryOrigin.sourceURL)
                 if !incomingIsVirtual && (currentIsVirtual || item.sourceOrder < current.sourceOrder) {
                     current.sourceOrder = item.sourceOrder
                     current.primaryOrigin = item.primaryOrigin
@@ -1715,8 +3071,8 @@ public struct RecommendationAggregator: Sendable {
                 mergedOrigins.sort { lhs, rhs in
                     if lhs.sourceURL == current.primaryOrigin.sourceURL { return true }
                     if rhs.sourceURL == current.primaryOrigin.sourceURL { return false }
-                    let lVirt = lhs.sourceURL == JinjiangRankingProvider.virtualSourceURL
-                    let rVirt = rhs.sourceURL == JinjiangRankingProvider.virtualSourceURL
+                    let lVirt = OfficialRankingPlatform.isVirtualSourceURL(lhs.sourceURL)
+                    let rVirt = OfficialRankingPlatform.isVirtualSourceURL(rhs.sourceURL)
                     if lVirt != rVirt { return !lVirt }
                     return lhs.sourceName.localizedStandardCompare(rhs.sourceName) == .orderedAscending
                 }
@@ -2301,7 +3657,7 @@ public struct RecommendationSourceVerifier: Sendable {
         var seenOriginURLs = Set<String>()
         let realOrigins = ([book.primaryOrigin] + book.candidateOrigins)
             .filter {
-                $0.sourceURL != JinjiangRankingProvider.virtualSourceURL
+                !OfficialRankingPlatform.isVirtualSourceURL($0.sourceURL)
                     && enabledByURL[$0.sourceURL] != nil
                     && seenOriginURLs.insert($0.sourceURL).inserted
             }
@@ -2369,9 +3725,9 @@ public struct RecommendationSourceVerifier: Sendable {
             }
         }
 
-        // 3. Fast-search fallback pool ONLY for high-value titles (Jinjiang-ranked or multi-source books).
-        // Single-source non-Jinjiang books whose sole source failed are discarded immediately to avoid stalling the queue.
-        let allowFallbackSearch = book.isJinjiangRanked || book.recommendCount >= 2
+        // 3. Fast-search fallback pool ONLY for high-value titles (official-ranked or multi-source books).
+        // Single-source unranked books whose sole source failed are discarded immediately to avoid stalling the queue.
+        let allowFallbackSearch = book.isOfficialRanked || book.recommendCount >= 2
         guard allowFallbackSearch else {
             return Task.isCancelled ? .cancelled : .discarded(book.id, failedURLs, hadTimeout)
         }
@@ -2581,7 +3937,7 @@ public struct RecommendationSourceVerifier: Sendable {
             }
 
             let primaryRealSource: String? = ([book.primaryOrigin] + book.candidateOrigins)
-                .first { $0.sourceURL != JinjiangRankingProvider.virtualSourceURL && enabledByURL[$0.sourceURL] != nil }?
+                .first { !OfficialRankingPlatform.isVirtualSourceURL($0.sourceURL) && enabledByURL[$0.sourceURL] != nil }?
                 .sourceURL
 
             if let sourceURL = primaryRealSource {
@@ -2593,6 +3949,18 @@ public struct RecommendationSourceVerifier: Sendable {
             } else {
                 searchOnly.append(book)
             }
+        }
+
+        // Prioritize cross-platform official hits within search-only candidates while keeping order stable.
+        if searchOnly.count > 1 {
+            searchOnly = searchOnly.enumerated()
+                .sorted { lhs, rhs in
+                    if lhs.element.rankedPlatforms.count != rhs.element.rankedPlatforms.count {
+                        return lhs.element.rankedPlatforms.count > rhs.element.rankedPlatforms.count
+                    }
+                    return lhs.offset < rhs.offset
+                }
+                .map(\.element)
         }
 
         // Interleave search-only external books (e.g., unmatched Jinjiang titles) gently after preflight wave
@@ -3044,9 +4412,17 @@ public struct RecommendationFeedResult: Equatable, Sendable {
     public let serializingCount: Int
     public let completedCount: Int
     public let newBatchCount: Int
-    public let jinjiangCount: Int
+    public let platformCounts: [OfficialRankingPlatform: Int]
     public let hiddenShelfCount: Int
     public let hiddenDismissedCount: Int
+
+    public var jinjiangCount: Int {
+        platformCounts[.jinjiang, default: 0]
+    }
+
+    public func count(for platform: OfficialRankingPlatform) -> Int {
+        platformCounts[platform, default: 0]
+    }
 
     public static let empty = RecommendationFeedResult(
         items: [],
@@ -3054,7 +4430,7 @@ public struct RecommendationFeedResult: Equatable, Sendable {
         serializingCount: 0,
         completedCount: 0,
         newBatchCount: 0,
-        jinjiangCount: 0,
+        platformCounts: [:],
         hiddenShelfCount: 0,
         hiddenDismissedCount: 0
     )
@@ -3071,6 +4447,7 @@ public enum RecommendationFeedEngine {
         onlyMultiSource: Bool = false,
         onlyNewBatch: Bool = false,
         onlyJinjiang: Bool = false,
+        platformFilter: OfficialRankingPlatform? = nil,
         query: String = "",
         sortMode: RecommendationSortMode = .hot,
         shuffleSeed: UInt64 = 1
@@ -3103,7 +4480,12 @@ public enum RecommendationFeedEngine {
         let serializingCount = visiblePool.filter { $0.book.serialStatus == .serializing }.count
         let completedCount = visiblePool.filter { $0.book.serialStatus == .completed }.count
         let newBatchCount = visiblePool.filter(\.isNewBatch).count
-        let jinjiangCount = visiblePool.filter(\.book.isJinjiangRanked).count
+        var platformCounts: [OfficialRankingPlatform: Int] = [:]
+        for item in visiblePool {
+            for platform in item.book.rankedPlatforms {
+                platformCounts[platform, default: 0] += 1
+            }
+        }
 
         var filtered = visiblePool
         switch statusFilter {
@@ -3128,8 +4510,9 @@ public enum RecommendationFeedEngine {
             filtered = filtered.filter(\.isNewBatch)
         }
 
-        if onlyJinjiang {
-            filtered = filtered.filter(\.book.isJinjiangRanked)
+        let activePlatform = platformFilter ?? (onlyJinjiang ? .jinjiang : nil)
+        if let activePlatform {
+            filtered = filtered.filter { $0.book.rankedPlatforms.contains(activePlatform) }
         }
 
         let trimmedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -3202,7 +4585,7 @@ public enum RecommendationFeedEngine {
             serializingCount: serializingCount,
             completedCount: completedCount,
             newBatchCount: newBatchCount,
-            jinjiangCount: jinjiangCount,
+            platformCounts: platformCounts,
             hiddenShelfCount: hiddenShelf,
             hiddenDismissedCount: hiddenDismissed
         )

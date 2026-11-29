@@ -322,9 +322,8 @@ private struct RecommendationCategoryCard: View {
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(ReadingTheme.ink)
                         .lineLimit(1)
-                    Text(JinjiangRankingProvider.supports(category)
-                         ? "\(availableSourceCount) 源 · 含晋江榜"
-                         : "\(availableSourceCount) 源支持")
+                    let badgeSummary = OfficialRankingPlatform.cardBadgeSummary(for: category)
+                    Text(badgeSummary.map { "\(availableSourceCount) 源 · \($0)" } ?? "\(availableSourceCount) 源支持")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -381,7 +380,7 @@ struct RecommendationCategoryDetailView: View {
         let wordCountFilter: RecommendationWordCountFilter
         let onlyMultiSource: Bool
         let onlyNewBatch: Bool
-        let onlyJinjiang: Bool
+        let selectedPlatform: OfficialRankingPlatform?
         let query: String
         let sortMode: RecommendationSortMode
         let shuffleSeed: UInt64
@@ -395,7 +394,7 @@ struct RecommendationCategoryDetailView: View {
     @State private var wordCountFilter: RecommendationWordCountFilter = .all
     @State private var onlyMultiSource = false
     @State private var onlyNewBatch = false
-    @State private var onlyJinjiang = false
+    @State private var selectedPlatform: OfficialRankingPlatform? = nil
     @State private var sortMode: RecommendationSortMode = .hot
     @State private var shuffleSeed: UInt64 = 1
     @State private var filterText = ""
@@ -436,7 +435,7 @@ struct RecommendationCategoryDetailView: View {
             wordCountFilter: wordCountFilter,
             onlyMultiSource: onlyMultiSource,
             onlyNewBatch: onlyNewBatch,
-            onlyJinjiang: onlyJinjiang,
+            selectedPlatform: selectedPlatform,
             query: filterText,
             sortMode: sortMode,
             shuffleSeed: shuffleSeed
@@ -464,7 +463,7 @@ struct RecommendationCategoryDetailView: View {
             wordCountFilter: wordCountFilter,
             onlyMultiSource: onlyMultiSource,
             onlyNewBatch: onlyNewBatch,
-            onlyJinjiang: onlyJinjiang,
+            platformFilter: selectedPlatform,
             query: filterText,
             sortMode: sortMode,
             shuffleSeed: shuffleSeed
@@ -532,7 +531,8 @@ struct RecommendationCategoryDetailView: View {
                             } label: {
                                 RecommendationBookRow(
                                     item: item,
-                                    isCachedFastOpen: recommendations.hasCachedResolution(for: item.book)
+                                    isCachedFastOpen: recommendations.hasCachedResolution(for: item.book),
+                                    preferFemaleBadgeOrder: category.section == .femaleAndRomance
                                 )
                                 .equatable()
                             }
@@ -922,30 +922,34 @@ struct RecommendationCategoryDetailView: View {
     }
 
     private func filterAndSortBar(result: RecommendationFeedResult) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let activePlatforms = OfficialRankingPlatform.displayOrder(for: category).filter { result.count(for: $0) > 0 }
+        return VStack(alignment: .leading, spacing: 8) {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     statusChip(title: "全部 (\(result.visiblePoolCount))", target: .all, id: "recommend.filter.all")
-                    if result.jinjiangCount > 0 {
+                    ForEach(activePlatforms) { platform in
+                        let count = result.count(for: platform)
+                        let isSelected = selectedPlatform == platform
+                        let tint = Self.platformAccentColor(for: platform)
                         Button {
-                            onlyJinjiang.toggle()
+                            selectedPlatform = isSelected ? nil : platform
                         } label: {
                             HStack(spacing: 4) {
-                                Image(systemName: "crown.fill")
+                                Image(systemName: Self.platformSymbolName(for: platform))
                                     .font(.caption2)
-                                Text("晋江榜 (\(result.jinjiangCount))")
+                                Text("\(platform.badgeTitle) (\(count))")
                                     .font(.caption.weight(.medium))
                             }
                             .padding(.horizontal, 11)
                             .padding(.vertical, 6)
                             .background(
-                                onlyJinjiang ? Color.pink.opacity(0.18) : ReadingTheme.groupedCanvas,
+                                isSelected ? tint.opacity(0.18) : ReadingTheme.groupedCanvas,
                                 in: Capsule()
                             )
-                            .foregroundStyle(onlyJinjiang ? Color.pink : ReadingTheme.ink)
+                            .foregroundStyle(isSelected ? tint : ReadingTheme.ink)
                         }
                         .buttonStyle(.plain)
-                        .accessibilityIdentifier("recommend.filter.jinjiang")
+                        .accessibilityIdentifier(platform.accessibilityFilterID)
                     }
                     statusChip(title: "连载 (\(result.serializingCount))", target: .serializing, id: "recommend.filter.serializing")
                     statusChip(title: "完本 (\(result.completedCount))", target: .completed, id: "recommend.filter.completed")
@@ -1142,13 +1146,57 @@ struct RecommendationCategoryDetailView: View {
         .background(ReadingTheme.groupedCanvas, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
+    private static func platformAccentColor(for platform: OfficialRankingPlatform) -> Color {
+        switch platform {
+        case .qidian: return .red
+        case .qqReading: return .blue
+        case .weRead: return .teal
+        case .qimao: return .orange
+        case .jinjiang: return .pink
+        }
+    }
+
+    private static func platformSymbolName(for platform: OfficialRankingPlatform) -> String {
+        switch platform {
+        case .qidian: return "flame.fill"
+        case .qqReading: return "book.fill"
+        case .weRead: return "sparkles"
+        case .qimao: return "star.fill"
+        case .jinjiang: return "crown.fill"
+        }
+    }
+
     private func emptyFilteredPrompt(result: RecommendationFeedResult) -> some View {
-        VStack(spacing: 12) {
+        let hasActiveFilters = selectedPlatform != nil
+            || statusFilter != .all
+            || wordCountFilter != .all
+            || onlyMultiSource
+            || onlyNewBatch
+            || !filterText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return VStack(spacing: 12) {
             ReadingUnavailableView(
                 "没有符合筛选条件的书籍",
                 systemImage: "line.3.horizontal.decrease.circle",
-                description: Text("试试切换「全部」状态、放宽字数/多源条件，或点击「挖下一页」拉取更多新书。")
+                description: Text("试试切换「全部」状态、放宽榜单/字数/多源条件，或点击「挖下一页」拉取更多新书。")
             )
+            if hasActiveFilters {
+                Button {
+                    selectedPlatform = nil
+                    statusFilter = .all
+                    wordCountFilter = .all
+                    onlyMultiSource = false
+                    onlyNewBatch = false
+                    filterText = ""
+                } label: {
+                    Label("清空筛选条件", systemImage: "arrow.counterclockwise")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(ReadingTheme.ink)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 8)
+                        .background(ReadingTheme.groupedCanvas, in: Capsule())
+                }
+                .buttonStyle(.plain)
+            }
             if let snap = snapshot {
                 Button {
                     onlyNewBatch = false
@@ -1259,8 +1307,19 @@ struct RecommendationCategoryDetailView: View {
 private struct RecommendationBookRow: View, Equatable {
     let item: RecommendationFeedResult.Item
     var isCachedFastOpen = false
+    var preferFemaleBadgeOrder = false
 
     private var book: RecommendedBook { item.book }
+
+    private static func badgeColor(for platform: OfficialRankingPlatform) -> Color {
+        switch platform {
+        case .qidian: return .red
+        case .qqReading: return .blue
+        case .weRead: return .teal
+        case .qimao: return .orange
+        case .jinjiang: return .pink
+        }
+    }
 
     var body: some View {
         HStack(alignment: .top, spacing: 13) {
@@ -1271,16 +1330,23 @@ private struct RecommendationBookRow: View, Equatable {
                     .foregroundStyle(item.isSeen ? ReadingTheme.ink.opacity(0.62) : ReadingTheme.ink)
                     .lineLimit(2)
 
-                HStack(spacing: 5) {
-                    if book.isJinjiangRanked {
-                        Text("晋江榜")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(Color.pink)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 2)
-                            .background(Color.pink.opacity(0.14), in: Capsule())
-                            .fixedSize(horizontal: true, vertical: false)
+                let rankedPlatforms = book.orderedRankedPlatforms(preferringFemaleOrder: preferFemaleBadgeOrder)
+                if !rankedPlatforms.isEmpty {
+                    HStack(spacing: 5) {
+                        ForEach(rankedPlatforms) { platform in
+                            let tint = Self.badgeColor(for: platform)
+                            Text(platform.badgeTitle)
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(tint)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(tint.opacity(0.14), in: Capsule())
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
                     }
+                }
+
+                HStack(spacing: 5) {
                     if isCachedFastOpen {
                         Text("秒开")
                             .font(.system(size: 10, weight: .semibold))
@@ -1382,9 +1448,9 @@ private struct RecommendationBookRow: View, Equatable {
                             .fixedSize(horizontal: true, vertical: false)
                     }
 
-                    Text(book.primaryOrigin.sourceURL == JinjiangRankingProvider.virtualSourceURL
-                         ? "晋江原榜 · 自动匹配免费源"
-                         : book.primaryOrigin.sourceName)
+                    let virtualPlatform = OfficialRankingPlatform.from(virtualSourceURL: book.primaryOrigin.sourceURL)
+                    Text(virtualPlatform.map { "\($0.displayName)原榜 · 自动匹配免费源" }
+                         ?? book.primaryOrigin.sourceName)
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
