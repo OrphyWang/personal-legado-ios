@@ -1103,6 +1103,164 @@ struct RecommendationCatalogTests {
         let expectedTitles = (1...20).map { "第\($0)章" }
         #expect(report.chapters.map(\.title) == expectedTitles)
     }
+
+    @Test func officialRanksRecordMergeRoundTripAndSortFreshRankFirstInFeed() throws {
+        var s1 = BookSource(bookSourceUrl: "https://p1.example", bookSourceName: "免费源1"); s1.customOrder = 1
+        var s2 = BookSource(bookSourceUrl: "https://p2.example", bookSourceName: "免费源2"); s2.customOrder = 2
+        var s3 = BookSource(bookSourceUrl: "https://p3.example", bookSourceName: "免费源3"); s3.customOrder = 3
+        let kind = ExploreKind(title: "仙侠", url: "/xx")
+        let e1 = RecommendationSourceEntry(source: s1, kind: kind, specificity: 3)
+        let e2 = RecommendationSourceEntry(source: s2, kind: kind, specificity: 3)
+        let e3 = RecommendationSourceEntry(source: s3, kind: kind, specificity: 3)
+        let qdEntry = RecommendationSourceEntry(
+            source: OfficialRankingPlatform.qidian.virtualSource(),
+            kind: ExploreKind(title: "起点仙侠", url: OfficialRankingPlatform.qidian.virtualSourceURL),
+            specificity: 3
+        )
+
+        let qd1 = SearchBook(bookURL: "https://m.qidian.com/book/1/", origin: OfficialRankingPlatform.qidian.virtualSourceURL, originName: "起点中文网", type: 0, name: "让仙门再次伟大", author: "作者甲")
+        let qd2 = SearchBook(bookURL: "https://m.qidian.com/book/2/", origin: OfficialRankingPlatform.qidian.virtualSourceURL, originName: "起点中文网", type: 0, name: "剑烛大荒", author: "作者乙")
+        let qd3Old = SearchBook(bookURL: "https://m.qidian.com/book/3/", origin: OfficialRankingPlatform.qidian.virtualSourceURL, originName: "起点中文网", type: 0, name: "老经典仙侠", author: "老作者")
+
+        let f1Old = SearchBook(bookURL: "https://p1.example/old", origin: s1.bookSourceUrl, originName: s1.bookSourceName, type: 0, name: "老经典仙侠", author: "老作者")
+        let f2Old = SearchBook(bookURL: "https://p2.example/old", origin: s2.bookSourceUrl, originName: s2.bookSourceName, type: 0, name: "老经典仙侠", author: "老作者")
+        let f3Old = SearchBook(bookURL: "https://p3.example/old", origin: s3.bookSourceUrl, originName: s3.bookSourceName, type: 0, name: "老经典仙侠", author: "老作者")
+        let f1New = SearchBook(bookURL: "https://p1.example/new1", origin: s1.bookSourceUrl, originName: s1.bookSourceName, type: 0, name: "让仙门再次伟大", author: "作者甲")
+        let f1New2 = SearchBook(bookURL: "https://p1.example/new2", origin: s1.bookSourceUrl, originName: s1.bookSourceName, type: 0, name: "剑烛大荒", author: "作者乙")
+        let unrankedHot1 = SearchBook(bookURL: "https://p1.example/unr", origin: s1.bookSourceUrl, originName: s1.bookSourceName, type: 0, name: "无榜老书", author: "丙")
+        let unrankedHot2 = SearchBook(bookURL: "https://p2.example/unr", origin: s2.bookSourceUrl, originName: s2.bookSourceName, type: 0, name: "无榜老书", author: "丙")
+        let unrankedHot3 = SearchBook(bookURL: "https://p3.example/unr", origin: s3.bookSourceUrl, originName: s3.bookSourceName, type: 0, name: "无榜老书", author: "丙")
+
+        let aggregated = RecommendationAggregator.aggregate(collected: [
+            (qdEntry, [qd1, qd2, qd3Old]),
+            (e1, [f1Old, f1New, f1New2, unrankedHot1]),
+            (e2, [f2Old, unrankedHot2]),
+            (e3, [f3Old, unrankedHot3])
+        ])
+
+        let book1 = try #require(aggregated.first { $0.name == "让仙门再次伟大" })
+        let book2 = try #require(aggregated.first { $0.name == "剑烛大荒" })
+        let book3 = try #require(aggregated.first { $0.name == "老经典仙侠" })
+        #expect(book1.officialRank(for: .qidian) == 1)
+        #expect(book2.officialRank(for: .qidian) == 2)
+        #expect(book3.officialRank(for: .qidian) == 3)
+        #expect(book3.recommendCount > book1.recommendCount)
+
+        // Filtering by 起点榜 in default .hot mode must honor live official rank (#1, #2, #3), NOT pirate recommendCount!
+        let qidianFeed = RecommendationFeedEngine.evaluate(books: aggregated, platformFilter: .qidian, sortMode: .hot)
+        #expect(qidianFeed.items.map(\.book.name) == ["让仙门再次伟大", "剑烛大荒", "老经典仙侠"])
+
+        // .officialRank sort without platform filter ranks official #1/#2/#3 before unranked multi-source old books.
+        let officialSortFeed = RecommendationFeedEngine.evaluate(books: aggregated, sortMode: .officialRank)
+        #expect(officialSortFeed.items.map(\.book.name) == ["让仙门再次伟大", "剑烛大荒", "老经典仙侠", "无榜老书"])
+
+        // Page 2 aggregation offset (120) must never clobber Page 1 #1 rank during mergeSnapshots.
+        let page2Books = RecommendationAggregator.aggregate(
+            collected: [(qdEntry, [SearchBook(bookURL: "https://m.qidian.com/book/9/", origin: OfficialRankingPlatform.qidian.virtualSourceURL, originName: "起点中文网", type: 0, name: "第二页新书", author: "丁"), qd1])],
+            officialRankOffset: 120
+        )
+        #expect(page2Books.first { $0.name == "第二页新书" }?.officialRank(for: .qidian) == 121)
+        let snap1 = RecommendationCategorySnapshot(categoryID: "xianxia", updatedAt: Date(timeIntervalSince1970: 100), books: aggregated, attemptedSourceCount: 4, succeededSourceCount: 4, currentPage: 1)
+        let snap2 = RecommendationCategorySnapshot(categoryID: "xianxia", updatedAt: Date(timeIntervalSince1970: 200), books: page2Books, attemptedSourceCount: 1, succeededSourceCount: 1, currentPage: 2)
+        let merged = RecommendationAggregator.mergeSnapshots(existing: snap1, incoming: snap2).merged
+        #expect(merged.books.first { $0.name == "让仙门再次伟大" }?.officialRank(for: .qidian) == 1)
+        #expect(merged.books.first { $0.name == "第二页新书" }?.officialRank(for: .qidian) == 121)
+
+        // Codable round-trip preserves officialRanks cleanly.
+        let encoded = try JSONEncoder().encode(book1)
+        let decoded = try JSONDecoder().decode(RecommendedBook.self, from: encoded)
+        #expect(decoded.officialRanks == [.qidian: 1])
+        #expect(decoded.bestOfficialRank == 1)
+    }
+
+    @Test func weReadRecencyFilterKeepsSerializingAndRecentPublishedBooksOnly() {
+        let json = """
+        {
+          "books": [
+            {"bookInfo": {"bookId": "1", "title": "青山", "author": "会说话的肘子", "category": "男生小说-东方玄幻", "finished": 0, "publishTime": ""}},
+            {"bookInfo": {"bookId": "2", "title": "新完结佳作", "author": "新作者", "category": "男生小说-东方玄幻", "finished": 1, "publishTime": "2025-09-01 00:00:00"}},
+            {"bookInfo": {"bookId": "3", "title": "五年前老书", "author": "老作者", "category": "男生小说-东方玄幻", "finished": 1, "publishTime": "2018-04-12 00:00:00"}},
+            {"bookInfo": {"bookId": "4", "title": "无日期旧完结", "author": "旧作者", "category": "男生小说-东方玄幻", "finished": 1, "publishTime": ""}}
+          ]
+        }
+        """
+        let all = WeReadRankingProvider.parseCategoryJSON(Data(json.utf8), kindTitle: "微信读书玄幻", preferRecentAndSerial: false)
+        #expect(all.count == 4)
+
+        let fresh = WeReadRankingProvider.parseCategoryJSON(Data(json.utf8), kindTitle: "微信读书玄幻", preferRecentAndSerial: true, minimumPublishYear: 2024)
+        #expect(fresh.map(\.name) == ["青山", "新完结佳作"])
+    }
+
+    @Test func qimaoKeywordFilterJinjiangFreshChannelAndOrderedBatchMergeWorkDeterministically() {
+        // 1. Qimao category keyword filtering on daily rankings
+        let qimaoHTML = """
+        <ul>
+          <li class="rank-list-item">
+            <div class="txt">
+              <a href="https://www.qimao.com/shuku/1/" class="s-book-title">仙途漫漫</a>
+              <span class="s-book-info">
+                <a href="https://www.qimao.com/zuozhe/1/">甲</a>
+                <a href="https://www.qimao.com/shuku/a-205-a-a-a-0-a-click-1/">武侠仙侠</a>
+                <em>连载中</em>
+              </span>
+            </div>
+          </li>
+          <li class="rank-list-item">
+            <div class="txt">
+              <a href="https://www.qimao.com/shuku/2/" class="s-book-title">都市神豪</a>
+              <span class="s-book-info">
+                <a href="https://www.qimao.com/zuozhe/2/">乙</a>
+                <a href="https://www.qimao.com/shuku/a-203-a-a-a-0-a-click-1/">都市</a>
+                <em>连载中</em>
+              </span>
+            </div>
+          </li>
+        </ul>
+        """
+        let qmXianxia = QimaoRankingProvider.parseRankingHTML(qimaoHTML, kindTitle: "七猫仙侠日榜", categoryKeywords: ["仙侠", "武侠"])
+        #expect(qmXianxia.map(\.name) == ["仙途漫漫"])
+
+        // 2. Jinjiang App JSON skips completed classics inside 频道金榜 while keeping live serials & filtered class
+        let jjJSON = """
+        {
+          "data": [
+            {
+              "channelName": "频道金榜",
+              "data": [
+                {"novelId": "10", "novelName": "老完结经典", "authorName": "甲", "novelStep": "2", "novelClass": "原创-纯爱-近代现代-爱情"},
+                {"novelId": "11", "novelName": "实时热榜连载", "authorName": "乙", "novelStep": "1", "novelClass": "原创-纯爱-近代现代-爱情"}
+              ]
+            },
+            {
+              "channelName": "佳作推荐",
+              "data": [
+                {"novelId": "12", "novelName": "古言不匹配", "authorName": "丙", "novelStep": "1", "novelClass": "原创-言情-架空历史-爱情"},
+                {"novelId": "13", "novelName": "现言新书", "authorName": "丁", "novelStep": "1", "novelClass": "原创-言情-近代现代-爱情"}
+              ]
+            }
+          ]
+        }
+        """
+        let jjFiltered = JinjiangRankingProvider.parseAppChannelJSON(
+            Data(jjJSON.utf8),
+            kindTitle: "晋江现代金榜",
+            novelClassKeywords: ["近代现代"],
+            skipCompletedSummary: true
+        )
+        #expect(jjFiltered.map(\.name) == ["实时热榜连载", "现言新书"])
+
+        // 3. Ordered batch merging preserves earliest batch priority regardless of async completion order
+        let bA = SearchBook(bookURL: "https://e.com/a", origin: "qidian://ranking", originName: "起点", type: 0, name: "第一名", author: "甲")
+        let bB = SearchBook(bookURL: "https://e.com/b", origin: "qidian://ranking", originName: "起点", type: 0, name: "第二名", author: "乙")
+        let bC = SearchBook(bookURL: "https://e.com/c", origin: "qidian://ranking", originName: "起点", type: 0, name: "第三名", author: "丙")
+        let bD = SearchBook(bookURL: "https://e.com/d", origin: "qidian://ranking", originName: "起点", type: 0, name: "第四名", author: "丁")
+        let merged = OfficialRankingHelpers.mergeOrderedBatches([
+            (2, [bB, bC]),
+            (0, [bA, bB]),
+            (1, [bD, bA])
+        ])
+        #expect(merged.map(\.name) == ["第一名", "第二名", "第四名", "第三名"])
+    }
 }
 
 private actor PaginatedUpgradeTransport: HTTPTransport {

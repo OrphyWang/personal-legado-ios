@@ -1104,7 +1104,7 @@ struct RecommendationCategoryDetailView: View {
                 } label: {
                     HStack(spacing: 4) {
                         Image(systemName: "arrow.up.arrow.down")
-                        Text(sortMode.rawValue)
+                        Text((selectedPlatform != nil && sortMode == .hot) ? "官方榜序" : sortMode.rawValue)
                     }
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.secondary)
@@ -1348,7 +1348,13 @@ private struct RecommendationBookRow: View, Equatable {
                     HStack(spacing: 5) {
                         ForEach(rankedPlatforms) { platform in
                             let tint = Self.badgeColor(for: platform)
-                            Text(platform.badgeTitle)
+                            let badgeLabel: String = {
+                                if let rank = book.officialRank(for: platform), rank <= 100 {
+                                    return "\(platform.shortName) #\(rank)"
+                                }
+                                return platform.badgeTitle
+                            }()
+                            Text(badgeLabel)
                                 .font(.system(size: 10, weight: .semibold))
                                 .foregroundStyle(tint)
                                 .padding(.horizontal, 6)
