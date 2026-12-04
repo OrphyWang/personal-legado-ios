@@ -16,9 +16,15 @@ struct RecommendationCatalogTests {
         #expect(RecommendationTaxonomy.classify(rawTitle: "古代耽美")?.category == .danmei)
         #expect(RecommendationTaxonomy.classify(rawTitle: "现代耽美")?.category == .danmei)
         #expect(RecommendationTaxonomy.classify(rawTitle: "耽美·纯爱")?.category == .danmei)
-        #expect(RecommendationTaxonomy.classify(rawTitle: "百合小说")?.category == .baihe)
-        #expect(RecommendationTaxonomy.classify(rawTitle: "GL百合")?.category == .baihe)
+        #expect(RecommendationTaxonomy.classify(rawTitle: "彩虹 都市")?.category == .danmei)
+        // Baihe / GL must be excluded everywhere
+        #expect(RecommendationTaxonomy.classify(rawTitle: "百合小说") == nil)
+        #expect(RecommendationTaxonomy.classify(rawTitle: "GL百合") == nil)
+        #expect(RecommendationTaxonomy.classify(rawTitle: "双女主") == nil)
         #expect(RecommendationTaxonomy.classify(rawTitle: "都市言情")?.category == .modernRomance)
+        #expect(RecommendationTaxonomy.classify(rawTitle: "都市情缘")?.category == .modernRomance)
+        #expect(RecommendationTaxonomy.classify(rawTitle: "职场丽人")?.category == .modernRomance)
+        #expect(RecommendationTaxonomy.classify(rawTitle: "言情 都市")?.category == .modernRomance)
         #expect(RecommendationTaxonomy.classify(rawTitle: "现代言情")?.category == .modernRomance)
         #expect(RecommendationTaxonomy.classify(rawTitle: "都市")?.category == .urban)
         #expect(RecommendationTaxonomy.classify(rawTitle: "古代言情")?.category == .ancientRomance)
@@ -31,7 +37,7 @@ struct RecommendationCatalogTests {
         #expect(RecommendationTaxonomy.classify(rawTitle: "周点击榜")?.category == .rankings)
         #expect(RecommendationTaxonomy.classify(rawTitle: "完本")?.category == .completed)
 
-        for excluded in ["首页", "高辣", "情欲小说", "字数", "最近更新", "最新入库"] {
+        for excluded in ["首页", "高辣", "情欲小说", "字数", "最近更新", "最新入库", "百合", "海棠耽美"] {
             #expect(RecommendationTaxonomy.classify(rawTitle: excluded) == nil)
         }
     }
@@ -41,6 +47,11 @@ struct RecommendationCatalogTests {
         let imported = try BookSourceImporter().inspect(data)
         let counts = RecommendationTaxonomy.sourceCounts(from: imported.sources)
         for category in RecommendationCategory.allCategories {
+            if category.id == RecommendationCategory.poGB.id {
+                let poSources = POGBRankingProvider.selectSources(from: imported.sources, limit: 14)
+                #expect(poSources.count >= 10, "Expected at least 10 PO/GB search sources, got \(poSources.count)")
+                continue
+            }
             let entries = RecommendationTaxonomy.matchedEntries(for: category, from: imported.sources)
             #expect(entries.count == counts[category.id])
             #expect(entries.count >= 25, "Expected at least 25 sources for \(category.title), got \(entries.count)")
@@ -646,7 +657,7 @@ struct RecommendationCatalogTests {
         #expect(lastTripped == 0)
     }
 
-    @Test func qidianQQReadingWeReadQimaoParsersExtractRealFixtures() throws {
+    @Test func qidianQQReadingWeReadFanqieParsersExtractRealFixtures() throws {
         // 1. 起点 m.qidian.com SSR fixture
         let qidianHTML = """
         <div class="y-list__content">
@@ -771,52 +782,59 @@ struct RecommendationCatalogTests {
         #expect(wrCompleted.count == 1)
         #expect(wrCompleted[0].name == "牧神记")
 
-        // 4. 七猫排行榜 + 书库双模板 fixture
-        let qimaoRankHTML = """
-        <ul>
-          <li class="rank-list-item">
-            <div class="pic"><a href="https://www.qimao.com/shuku/195958/"><img src="https://cdn.qimao.com/cover/195958.jpg"></a></div>
-            <div class="txt">
-              <a href="https://www.qimao.com/shuku/195958/" class="s-book-title">盖世神医</a>
-              <span class="s-book-info">
-                <a href="https://www.qimao.com/zuozhe/test/">狐颜乱语</a>
-                <a href="https://www.qimao.com/shuku/a-203-a-a-a-a-a-click-1/">都市</a>
-                <em>连载中</em>
-                <em>943.62万字</em>
-              </span>
-              <span class="s-book-intro">我是叶秋，能救你的命，也能要你的命！</span>
-              <span class="s-book-update"><a href="/shuku/195958-1/">最近更新 第4602章 霉运之兽</a></span>
-            </div>
-          </li>
-        </ul>
+        // 4. 番茄小说 JSON API fixture + 2025-2026 recency + Baihe exclusion
+        let fanqieJSON = """
+        {
+          "code": 0,
+          "data": {
+            "data": [
+              {
+                "book_id": "7500112233",
+                "book_name": "都重生了，谁还装富二代啊",
+                "author": "爱和美式",
+                "category": "都市日常",
+                "creation_status": "1",
+                "score": "9.1",
+                "word_number": "865000",
+                "create_time": "2026-04-18T12:00:00+08:00",
+                "thumb_url": "https://p3-novel.byteimg.com/cover/1.jpg",
+                "abstract": "重回大学时代开启全新人生。"
+              },
+              {
+                "book_id": "7000112233",
+                "book_name": "五年前老完结",
+                "author": "老作者",
+                "category": "都市日常",
+                "creation_status": "0",
+                "score": "9.4",
+                "word_number": "2200000",
+                "create_time": "2021-05-01T10:00:00+08:00",
+                "thumb_url": "https://p3-novel.byteimg.com/cover/2.jpg",
+                "abstract": "多年前完结老书。"
+              },
+              {
+                "book_id": "7500998877",
+                "book_name": "双女主甜文",
+                "author": "某作者",
+                "category": "双女主",
+                "creation_status": "1",
+                "score": "9.0",
+                "word_number": "500000",
+                "create_time": "2026-06-01T10:00:00+08:00",
+                "abstract": "百合题材自动屏蔽。"
+              }
+            ]
+          }
+        }
         """
-        let qmRank = QimaoRankingProvider.parseRankingHTML(qimaoRankHTML, kindTitle: "七猫男频大热")
-        #expect(qmRank.count == 1)
-        #expect(qmRank[0].name == "盖世神医")
-        #expect(qmRank[0].author == "狐颜乱语")
-        #expect(qmRank[0].wordCount == "943.62万字")
-        #expect(qmRank[0].latestChapterTitle == "第4602章 霉运之兽")
-        #expect(qmRank[0].kind == "都市,连载")
-
-        let qimaoShukuHTML = """
-        <ul>
-          <li class="qm-cover-text-item">
-            <img src="https://cdn.wtzw.com/cover/1834789.jpg" class="book-cover-src">
-            <span class="s-tit"><a href="https://www.qimao.com/shuku/1834789/">警报！真龙出狱！</a></span>
-            <a class="s-category">都市高手</a>
-            <em class="s-status">连载中</em>
-            <em class="s-words-num">406.35万字</em>
-            <span class="s-desc">叶楚替兄长顶罪入狱，三年后王者归来。</span>
-            <a class="s-author">红透半边天</a>
-          </li>
-        </ul>
-        """
-        let qmShuku = QimaoRankingProvider.parseShukuHTML(qimaoShukuHTML, kindTitle: "七猫都市")
-        #expect(qmShuku.count == 1)
-        #expect(qmShuku[0].name == "警报！真龙出狱！")
-        #expect(qmShuku[0].author == "红透半边天")
-        #expect(qmShuku[0].wordCount == "406.35万字")
-        #expect(qmShuku[0].coverURL == "https://cdn.wtzw.com/cover/1834789.jpg")
+        let fqFresh = FanqieRankingProvider.parseCategoryJSON(Data(fanqieJSON.utf8), kindTitle: "番茄都市日常", minCreateYear: 2025)
+        #expect(fqFresh.count == 1)
+        #expect(fqFresh[0].name == "都重生了，谁还装富二代啊")
+        #expect(fqFresh[0].author == "爱和美式")
+        #expect(fqFresh[0].wordCount == "865000")
+        #expect(fqFresh[0].kind == "都市日常,连载,9.1分")
+        #expect(fqFresh[0].coverURL == "https://p3-novel.byteimg.com/cover/1.jpg")
+        #expect(fqFresh[0].origin == FanqieRankingProvider.virtualSourceURL)
     }
 
     @Test func multiPlatformAggregationMergesPlatformsPrefersRealOriginAndFiltersFeed() throws {
@@ -826,20 +844,20 @@ struct RecommendationCatalogTests {
         let qdEntry = RecommendationSourceEntry(source: OfficialRankingPlatform.qidian.virtualSource(), kind: ExploreKind(title: "起点玄幻", url: OfficialRankingPlatform.qidian.virtualSourceURL), specificity: 3)
         let qqEntry = RecommendationSourceEntry(source: OfficialRankingPlatform.qqReading.virtualSource(), kind: ExploreKind(title: "QQ阅读玄幻", url: OfficialRankingPlatform.qqReading.virtualSourceURL), specificity: 3)
         let wrEntry = RecommendationSourceEntry(source: OfficialRankingPlatform.weRead.virtualSource(), kind: ExploreKind(title: "微信读书玄幻", url: OfficialRankingPlatform.weRead.virtualSourceURL), specificity: 3)
-        let qmEntry = RecommendationSourceEntry(source: OfficialRankingPlatform.qimao.virtualSource(), kind: ExploreKind(title: "七猫玄幻", url: OfficialRankingPlatform.qimao.virtualSourceURL), specificity: 3)
+        let fqEntry = RecommendationSourceEntry(source: OfficialRankingPlatform.fanqie.virtualSource(), kind: ExploreKind(title: "番茄玄幻", url: OfficialRankingPlatform.fanqie.virtualSourceURL), specificity: 3)
 
         let qdBook = SearchBook(bookURL: "https://m.qidian.com/book/1/", origin: OfficialRankingPlatform.qidian.virtualSourceURL, originName: "起点中文网", type: 0, name: "剑来", author: "烽火戏诸侯")
         let qqBook = SearchBook(bookURL: "https://book.qq.com/book-detail/1", origin: OfficialRankingPlatform.qqReading.virtualSourceURL, originName: "QQ阅读", type: 0, name: "剑来", author: "烽火戏诸侯")
         let wrBook = SearchBook(bookURL: "https://weread.qq.com/web/bookDetail/1", origin: OfficialRankingPlatform.weRead.virtualSourceURL, originName: "微信读书", type: 0, name: "剑来", author: "烽火戏诸侯")
         let freeBook = SearchBook(bookURL: "https://free-hub.example/b/1", origin: freeSource.bookSourceUrl, originName: freeSource.bookSourceName, type: 0, name: "剑来", author: "烽火戏诸侯")
-        let qmBook = SearchBook(bookURL: "https://www.qimao.com/shuku/999/", origin: OfficialRankingPlatform.qimao.virtualSourceURL, originName: "七猫中文网", type: 0, name: "葬神棺", author: "浮生一诺")
+        let fqBook = SearchBook(bookURL: "https://fanqienovel.com/page/999", origin: OfficialRankingPlatform.fanqie.virtualSourceURL, originName: "番茄小说", type: 0, name: "凡骨", author: "壹更大师")
 
         let aggregated = RecommendationAggregator.aggregate(collected: [
             (qdEntry, [qdBook]),
             (qqEntry, [qqBook]),
             (wrEntry, [wrBook]),
             (freeEntry, [freeBook]),
-            (qmEntry, [qmBook])
+            (fqEntry, [fqBook])
         ])
 
         let jianlai = try #require(aggregated.first { $0.name == "剑来" })
@@ -851,11 +869,11 @@ struct RecommendationCatalogTests {
         #expect(qdFeed.count(for: .qidian) == 1)
         #expect(qdFeed.count(for: .qqReading) == 1)
         #expect(qdFeed.count(for: .weRead) == 1)
-        #expect(qdFeed.count(for: .qimao) == 1)
+        #expect(qdFeed.count(for: .fanqie) == 1)
         #expect(qdFeed.items.map(\.book.name) == ["剑来"])
 
-        let qmFeed = RecommendationFeedEngine.evaluate(books: aggregated, platformFilter: .qimao)
-        #expect(qmFeed.items.map(\.book.name) == ["葬神棺"])
+        let fqFeed = RecommendationFeedEngine.evaluate(books: aggregated, platformFilter: .fanqie)
+        #expect(fqFeed.items.map(\.book.name) == ["凡骨"])
 
         // Verify mergeSnapshots unions newly discovered official ranking platforms onto cached books.
         let cachedBook = RecommendedBook(
@@ -880,6 +898,7 @@ struct RecommendationCatalogTests {
           "author": "墨香铜臭",
           "serialStatus": "completed",
           "isJinjiangRanked": true,
+          "rankedPlatforms": ["jinjiang", "qimao"],
           "primaryOrigin": {
             "sourceURL": "https://free.example",
             "sourceName": "免费源",
@@ -1191,36 +1210,23 @@ struct RecommendationCatalogTests {
         #expect(fresh.map(\.name) == ["青山", "新完结佳作"])
     }
 
-    @Test func qimaoKeywordFilterJinjiangFreshChannelAndOrderedBatchMergeWorkDeterministically() {
-        // 1. Qimao category keyword filtering on daily rankings
-        let qimaoHTML = """
-        <ul>
-          <li class="rank-list-item">
-            <div class="txt">
-              <a href="https://www.qimao.com/shuku/1/" class="s-book-title">仙途漫漫</a>
-              <span class="s-book-info">
-                <a href="https://www.qimao.com/zuozhe/1/">甲</a>
-                <a href="https://www.qimao.com/shuku/a-205-a-a-a-0-a-click-1/">武侠仙侠</a>
-                <em>连载中</em>
-              </span>
-            </div>
-          </li>
-          <li class="rank-list-item">
-            <div class="txt">
-              <a href="https://www.qimao.com/shuku/2/" class="s-book-title">都市神豪</a>
-              <span class="s-book-info">
-                <a href="https://www.qimao.com/zuozhe/2/">乙</a>
-                <a href="https://www.qimao.com/shuku/a-203-a-a-a-0-a-click-1/">都市</a>
-                <em>连载中</em>
-              </span>
-            </div>
-          </li>
-        </ul>
-        """
-        let qmXianxia = QimaoRankingProvider.parseRankingHTML(qimaoHTML, kindTitle: "七猫仙侠日榜", categoryKeywords: ["仙侠", "武侠"])
-        #expect(qmXianxia.map(\.name) == ["仙途漫漫"])
+    @Test func contentGuardStrictGBFilterTitleBracketsAndOrderedBatchMergeWorkDeterministically() {
+        // 1. Strict GB filter accepts genuine GB/女攻/第四爱/女A男O and rejects 女攻略 false positives, BL, and GL
+        #expect(RecommendationContentGuard.isStrictGBContent(name: "甜蜜狩猎场[GB]", kind: nil, intro: nil) == true)
+        #expect(RecommendationContentGuard.isStrictGBContent(name: "她的私有（女A男O GB）", kind: nil, intro: nil) == true)
+        #expect(RecommendationContentGuard.isStrictGBContent(name: "战神将军与笼中雀", kind: "女攻", intro: "第四爱甜文") == true)
+        #expect(RecommendationContentGuard.isStrictGBContent(name: "黑莲花庶女攻略", kind: "古言", intro: "庶女步步为营") == false)
+        #expect(RecommendationContentGuard.isStrictGBContent(name: "渎神：睡服神女攻略", kind: "仙侠", intro: nil) == false)
+        #expect(RecommendationContentGuard.isStrictGBContent(name: "纯爱双男主[GB]", kind: "耽美", intro: nil) == false)
+        #expect(RecommendationContentGuard.isStrictGBContent(name: "百合甜文[GB]", kind: "GL", intro: nil) == false)
 
-        // 2. Jinjiang App JSON skips completed classics inside 频道金榜 while keeping live serials & filtered class
+        // 2. Adult/PO18 spam rejected in Danmei while Baihe rejected globally; Jinjiang brackets stripped for clean search
+        #expect(RecommendationContentGuard.isAdultSpam(name: "碧琉璃（FUTA,ABO）", kind: "连载", intro: nil, sourceName: "龙腾小说2") == true)
+        #expect(RecommendationContentGuard.containsBaihe(name: "白月光GL", kind: nil, intro: nil) == true)
+        #expect(BookSourceSwitchService.cleanBookTitle("乱浮生[破镜重圆]") == "乱浮生")
+        #expect(BookSourceSwitchService.cleanBookTitle("原来我是娇纵炮灰[快穿]") == "原来我是娇纵炮灰")
+
+        // 3. Jinjiang App JSON skips completed classics inside 频道金榜 while keeping live serials & filtered class
         let jjJSON = """
         {
           "data": [
@@ -1249,7 +1255,7 @@ struct RecommendationCatalogTests {
         )
         #expect(jjFiltered.map(\.name) == ["实时热榜连载", "现言新书"])
 
-        // 3. Ordered batch merging preserves earliest batch priority regardless of async completion order
+        // 4. Ordered batch merging preserves earliest batch priority regardless of async completion order
         let bA = SearchBook(bookURL: "https://e.com/a", origin: "qidian://ranking", originName: "起点", type: 0, name: "第一名", author: "甲")
         let bB = SearchBook(bookURL: "https://e.com/b", origin: "qidian://ranking", originName: "起点", type: 0, name: "第二名", author: "乙")
         let bC = SearchBook(bookURL: "https://e.com/c", origin: "qidian://ranking", originName: "起点", type: 0, name: "第三名", author: "丙")

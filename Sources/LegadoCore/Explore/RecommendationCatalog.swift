@@ -34,22 +34,22 @@ public struct RecommendationCategory: Identifiable, Hashable, Codable, Sendable 
 
     public static let rankings = RecommendationCategory(
         id: "rankings",
-        title: "热门榜单",
-        subtitle: "排行 · 点击 · 人气热推",
+        title: "新热总榜",
+        subtitle: "起点 · QQ · 番茄 · 近一年新热",
         systemImage: "flame.fill",
         section: .rankings
     )
     public static let completed = RecommendationCategory(
         id: "completed",
-        title: "完本全本",
-        subtitle: "已完结好书一次读完",
+        title: "近期完结",
+        subtitle: "近一年新完结高分好书",
         systemImage: "checkmark.seal.fill",
         section: .rankings
     )
     public static let xuanhuan = RecommendationCategory(
         id: "xuanhuan",
         title: "玄幻奇幻",
-        subtitle: "玄幻 · 奇幻 · 异界魔法",
+        subtitle: "玄幻 · 奇幻 · 异世高武",
         systemImage: "sparkles",
         section: .maleAndGeneral
     )
@@ -62,8 +62,8 @@ public struct RecommendationCategory: Identifiable, Hashable, Codable, Sendable 
     )
     public static let urban = RecommendationCategory(
         id: "urban",
-        title: "都市职场",
-        subtitle: "都市 · 职场 · 现实生活",
+        title: "都市现实",
+        subtitle: "都市 · 现实 · 职场商战",
         systemImage: "building.2.fill",
         section: .maleAndGeneral
     )
@@ -76,72 +76,72 @@ public struct RecommendationCategory: Identifiable, Hashable, Codable, Sendable 
     )
     public static let scifi = RecommendationCategory(
         id: "scifi",
-        title: "科幻未来",
-        subtitle: "科幻 · 星际 · 末世机甲",
+        title: "科幻诸天",
+        subtitle: "科幻 · 诸天无限 · 星际末世",
         systemImage: "atom",
         section: .maleAndGeneral
     )
     public static let gaming = RecommendationCategory(
         id: "gaming",
-        title: "网游竞技",
-        subtitle: "网游 · 游戏 · 体育竞技",
+        title: "游戏体育",
+        subtitle: "游戏 · 电竞 · 体育竞技",
         systemImage: "gamecontroller.fill",
         section: .maleAndGeneral
     )
     public static let mystery = RecommendationCategory(
         id: "mystery",
         title: "悬疑灵异",
-        subtitle: "悬疑 · 灵异 · 恐怖推理",
+        subtitle: "悬疑 · 灵异 · 诡异推理",
         systemImage: "eye.fill",
         section: .maleAndGeneral
     )
     public static let lightnovel = RecommendationCategory(
         id: "lightnovel",
-        title: "轻小说同人",
-        subtitle: "轻小说 · 二次元 · 同人",
+        title: "轻小说",
+        subtitle: "轻小说 · 二次元 · 动漫衍生",
         systemImage: "books.vertical.fill",
         section: .maleAndGeneral
     )
     public static let ancientRomance = RecommendationCategory(
         id: "ancient_romance",
         title: "古代言情",
-        subtitle: "古言 · 穿越 · 种田宫斗",
+        subtitle: "古言 · 宫斗宅斗 · 穿越架空",
         systemImage: "crown.fill",
         section: .femaleAndRomance
     )
     public static let modernRomance = RecommendationCategory(
         id: "modern_romance",
         title: "现代言情",
-        subtitle: "现言 · 都市言情 · 总裁甜宠",
+        subtitle: "现言 · 豪门职场 · 都市甜宠",
         systemImage: "heart.fill",
         section: .femaleAndRomance
     )
     public static let danmei = RecommendationCategory(
         id: "danmei",
         title: "纯爱耽美",
-        subtitle: "纯爱 · 耽美 · BL 同人",
+        subtitle: "晋江纯爱 · 番茄双男主 · BL精选",
         systemImage: "heart.text.square.fill",
         section: .femaleAndRomance
     )
     public static let youthRomance = RecommendationCategory(
         id: "youth_romance",
-        title: "浪漫青春",
-        subtitle: "青春 · 校园 · 幻想快穿",
+        title: "幻想青春",
+        subtitle: "幻情 · 青春校园 · 快穿仙侠",
         systemImage: "leaf.fill",
         section: .femaleAndRomance
     )
-    public static let baihe = RecommendationCategory(
-        id: "baihe",
-        title: "百合",
-        subtitle: "百合 · GL 题材",
-        systemImage: "rosette",
+    public static let poGB = RecommendationCategory(
+        id: "po_gb",
+        title: "PO·GB专榜",
+        subtitle: "PO文学 · 仅保留 GB / 女攻 / 第四爱",
+        systemImage: "sparkles.rectangle.stack.fill",
         section: .femaleAndRomance
     )
 
     public static let allCategories: [RecommendationCategory] = [
         rankings, completed,
         xuanhuan, xianxia, urban, history, scifi, gaming, mystery, lightnovel,
-        ancientRomance, modernRomance, danmei, youthRomance, baihe
+        ancientRomance, modernRomance, youthRomance, danmei, poGB
     ]
 
     public static func categories(in section: RecommendationSection) -> [RecommendationCategory] {
@@ -184,9 +184,9 @@ public enum RecommendationBookStatus: String, CaseIterable, Codable, Equatable, 
 public enum OfficialRankingPlatform: String, CaseIterable, Identifiable, Codable, Hashable, Sendable {
     case qidian = "qidian"
     case qqReading = "qq_reading"
-    case weRead = "weread"
-    case qimao = "qimao"
+    case fanqie = "fanqie"
     case jinjiang = "jinjiang"
+    case weRead = "weread"
 
     public var id: String { rawValue }
 
@@ -194,9 +194,9 @@ public enum OfficialRankingPlatform: String, CaseIterable, Identifiable, Codable
         switch self {
         case .qidian: return "起点中文网"
         case .qqReading: return "QQ阅读"
-        case .weRead: return "微信读书"
-        case .qimao: return "七猫中文网"
+        case .fanqie: return "番茄小说"
         case .jinjiang: return "晋江文学城"
+        case .weRead: return "微信读书"
         }
     }
 
@@ -204,9 +204,9 @@ public enum OfficialRankingPlatform: String, CaseIterable, Identifiable, Codable
         switch self {
         case .qidian: return "起点"
         case .qqReading: return "QQ阅读"
-        case .weRead: return "微信读书"
-        case .qimao: return "七猫"
+        case .fanqie: return "番茄"
         case .jinjiang: return "晋江"
+        case .weRead: return "微信读书"
         }
     }
 
@@ -214,9 +214,9 @@ public enum OfficialRankingPlatform: String, CaseIterable, Identifiable, Codable
         switch self {
         case .qidian: return "起点榜"
         case .qqReading: return "QQ阅读榜"
-        case .weRead: return "微信读书榜"
-        case .qimao: return "七猫榜"
+        case .fanqie: return "番茄榜"
         case .jinjiang: return "晋江榜"
+        case .weRead: return "微信读书榜"
         }
     }
 
@@ -224,9 +224,9 @@ public enum OfficialRankingPlatform: String, CaseIterable, Identifiable, Codable
         switch self {
         case .qidian: return "qidian://ranking"
         case .qqReading: return "qqreading://ranking"
-        case .weRead: return "weread://ranking"
-        case .qimao: return "qimao://ranking"
+        case .fanqie: return "fanqie://ranking"
         case .jinjiang: return "jinjiang://ranking"
+        case .weRead: return "weread://ranking"
         }
     }
 
@@ -234,9 +234,9 @@ public enum OfficialRankingPlatform: String, CaseIterable, Identifiable, Codable
         switch self {
         case .qidian: return "recommend.filter.qidian"
         case .qqReading: return "recommend.filter.qqreading"
-        case .weRead: return "recommend.filter.weread"
-        case .qimao: return "recommend.filter.qimao"
+        case .fanqie: return "recommend.filter.fanqie"
         case .jinjiang: return "recommend.filter.jinjiang"
+        case .weRead: return "recommend.filter.weread"
         }
     }
 
@@ -252,32 +252,32 @@ public enum OfficialRankingPlatform: String, CaseIterable, Identifiable, Codable
     }
 
     public static func isVirtualSourceURL(_ sourceURL: String) -> Bool {
-        from(virtualSourceURL: sourceURL) != nil
+        from(virtualSourceURL: sourceURL) != nil || sourceURL == "qimao://ranking"
     }
 
     public func supports(_ category: RecommendationCategory) -> Bool {
+        guard category.id != RecommendationCategory.poGB.id else { return false }
         switch self {
         case .qidian:
             return category.id == RecommendationCategory.rankings.id
                 || category.section == .maleAndGeneral
         case .qqReading:
             return category.id != RecommendationCategory.danmei.id
-                && category.id != RecommendationCategory.baihe.id
-        case .weRead:
-            return category.id != RecommendationCategory.baihe.id
-        case .qimao:
-            return category.id != RecommendationCategory.danmei.id
-                && category.id != RecommendationCategory.baihe.id
+        case .fanqie:
+            return true
         case .jinjiang:
-            return category.section == .femaleAndRomance
+            return category.id == RecommendationCategory.completed.id
+                || category.section == .femaleAndRomance
+        case .weRead:
+            return true
         }
     }
 
     public static func displayOrder(for category: RecommendationCategory) -> [OfficialRankingPlatform] {
         if category.section == .femaleAndRomance {
-            return [.jinjiang, .qqReading, .weRead, .qimao, .qidian]
+            return [.jinjiang, .fanqie, .qqReading, .weRead, .qidian]
         }
-        return [.qidian, .qqReading, .weRead, .qimao, .jinjiang]
+        return [.qidian, .qqReading, .fanqie, .weRead, .jinjiang]
     }
 
     public static func supportedPlatforms(for category: RecommendationCategory) -> [OfficialRankingPlatform] {
@@ -285,6 +285,9 @@ public enum OfficialRankingPlatform: String, CaseIterable, Identifiable, Codable
     }
 
     public static func cardBadgeSummary(for category: RecommendationCategory) -> String? {
+        if category.id == RecommendationCategory.poGB.id {
+            return "PO/GB专榜"
+        }
         let supported = supportedPlatforms(for: category)
         guard !supported.isEmpty else { return nil }
         if supported.count == 1 {
@@ -293,7 +296,7 @@ public enum OfficialRankingPlatform: String, CaseIterable, Identifiable, Codable
         if supported.count == 2 {
             return "\(supported[0].shortName)/\(supported[1].shortName)榜"
         }
-        return "\(supported[0].shortName)等\(supported.count)榜"
+        return "\(supported[0].shortName)/\(supported[1].shortName)等\(supported.count)榜"
     }
 }
 
@@ -338,8 +341,8 @@ public struct RecommendedBook: Identifiable, Codable, Equatable, Sendable {
 
     public func orderedRankedPlatforms(preferringFemaleOrder: Bool = false) -> [OfficialRankingPlatform] {
         let order: [OfficialRankingPlatform] = preferringFemaleOrder
-            ? [.jinjiang, .qqReading, .weRead, .qimao, .qidian]
-            : [.qidian, .qqReading, .weRead, .qimao, .jinjiang]
+            ? [.jinjiang, .fanqie, .qqReading, .weRead, .qidian]
+            : [.qidian, .qqReading, .fanqie, .weRead, .jinjiang]
         return order.filter { rankedPlatforms.contains($0) }
     }
 
@@ -400,7 +403,14 @@ public struct RecommendedBook: Identifiable, Codable, Equatable, Sendable {
         latestChapterTitle = try c.decodeIfPresent(String.self, forKey: .latestChapterTitle)
         wordCount = try c.decodeIfPresent(String.self, forKey: .wordCount)
         serialStatus = try c.decodeIfPresent(RecommendationBookStatus.self, forKey: .serialStatus) ?? .unknown
-        var platforms = try c.decodeIfPresent(Set<OfficialRankingPlatform>.self, forKey: .rankedPlatforms) ?? []
+        var platforms = Set<OfficialRankingPlatform>()
+        if let rawPlatforms = try? c.decodeIfPresent([String].self, forKey: .rankedPlatforms) {
+            for raw in rawPlatforms {
+                if let parsed = OfficialRankingPlatform(rawValue: raw) {
+                    platforms.insert(parsed)
+                }
+            }
+        }
         if try c.decodeIfPresent(Bool.self, forKey: .isJinjiangRanked) == true {
             platforms.insert(.jinjiang)
         }
@@ -608,9 +618,54 @@ public struct RecommendationSourceEntry: Sendable, Equatable {
     }
 }
 
+public enum RecommendationContentGuard {
+    private static let baiheRegex = try! NSRegularExpression(
+        pattern: #"(?:百合|双女主|(?<![a-z0-9])gl(?![a-z0-9]))"#,
+        options: [.caseInsensitive]
+    )
+    private static let adultSpamKeywords = [
+        "po18", "po文学", "futa", "高辣", "肉文", "高h", "np高h", "h文",
+        "18+", "🔞", "乱伦", "兽交", "男男色色", "情欲小说", "黄文", "母子乱", "父女乱"
+    ]
+    private static let gbExplicitRegex = try! NSRegularExpression(
+        pattern: #"(?:(?<![a-z0-9])gb(?![a-z0-9])|女攻|第四爱|女a男o|女尊男卑|女上男下|女攻男受|gb向|gb文)"#,
+        options: [.caseInsensitive]
+    )
+    private static let nonGBExcludeRegex = try! NSRegularExpression(
+        pattern: #"(?:耽美|纯爱|双男主|男男|主受|(?<![a-z0-9])bl(?![a-z0-9])|百合|双女主|(?<![a-z0-9])gl(?![a-z0-9]))"#,
+        options: [.caseInsensitive]
+    )
+
+    public static func containsBaihe(name: String, kind: String?, intro: String?) -> Bool {
+        let combined = [name, kind ?? "", intro ?? ""].joined(separator: " ")
+        guard !combined.isEmpty else { return false }
+        let range = NSRange(combined.startIndex..., in: combined)
+        return baiheRegex.firstMatch(in: combined, range: range) != nil
+    }
+
+    public static func isAdultSpam(name: String, kind: String?, intro: String?, sourceName: String = "") -> Bool {
+        let combined = [name, kind ?? "", intro ?? "", sourceName].joined(separator: " ").lowercased()
+        return adultSpamKeywords.contains { combined.contains($0) }
+    }
+
+    /// Strict GB (Girl-Boy / 女攻 / 第四爱 / 女A男O) check used exclusively by the dedicated PO·GB category.
+    /// Strips "攻略" first so false positives like "神女攻略" or "庶女攻略" never match "女攻".
+    public static func isStrictGBContent(name: String, kind: String?, intro: String?) -> Bool {
+        let raw = [name, kind ?? "", intro ?? ""].joined(separator: " ")
+        guard !raw.isEmpty else { return false }
+        let sanitized = raw.replacingOccurrences(of: "攻略", with: "")
+        let fullRange = NSRange(sanitized.startIndex..., in: sanitized)
+        if nonGBExcludeRegex.firstMatch(in: sanitized, range: fullRange) != nil {
+            return false
+        }
+        return gbExplicitRegex.firstMatch(in: sanitized, range: fullRange) != nil
+    }
+}
+
 public enum RecommendationTaxonomy {
     private static let excludedKeywords = [
-        "首页", "高辣", "情欲", "肉文", "成人", "18+", "🔞",
+        "首页", "百合", "双女主", "gl小说", "高辣", "情欲", "肉文", "成人", "18+", "🔞",
+        "海棠", "男男色色", "po18", "po文学", "futa",
         "字数", "入库", "下载", "书单", "公告", "帮助", "留言",
         "最近更新", "最新更新", "最新入库", "全部小说", "全部书库"
     ]
@@ -632,17 +687,16 @@ public enum RecommendationTaxonomy {
         if excludedKeywords.contains(where: { compact.contains($0) }) {
             return nil
         }
-
-        // 1. Baihe / GL (most specific female subgenre)
-        if compact.contains("百合") || compact == "gl" || compact.hasPrefix("gl") || compact.hasSuffix("gl") {
-            let score = compact == "百合" || compact == "百合小说" ? 3 : 2
-            return Classification(category: .baihe, specificity: score)
+        // Explicitly reject standalone GL / Baihe labels so Baihe never enters any category.
+        if compact == "gl" || compact.hasPrefix("gl") || compact.hasSuffix("gl") {
+            return nil
         }
 
-        // 2. Danmei / Pure Love / BL (must take priority over ancient/modern/campus/fanfic)
+        // 1. Danmei / Pure Love / BL (must take priority over ancient/modern/campus/fanfic)
         if compact.contains("耽美") || compact.contains("纯爱") || compact == "bl"
             || compact.contains("bl小说") || compact.contains("同性")
-            || compact.contains("主攻") || compact.contains("主受") {
+            || compact.contains("主攻") || compact.contains("主受")
+            || compact.contains("彩虹") {
             let score = (compact == "耽美" || compact == "纯爱" || compact == "耽美·纯爱" || compact == "耽美小说") ? 3 : 2
             return Classification(category: .danmei, specificity: score)
         }
@@ -675,10 +729,10 @@ public enum RecommendationTaxonomy {
             return Classification(category: .youthRomance, specificity: score)
         }
 
-        // 6. Modern Romance (prioritized before Urban male so "都市言情" lands here)
+        // 5. Modern Romance (prioritized before Urban male so "都市言情"/"都市情缘"/"职场丽人"/"言情都市" land here)
         let modernRomanceSpecific = [
-            "现代言情", "现言", "都市言情", "总裁", "豪门", "甜宠",
-            "高干", "娱乐圈", "婚恋", "职场言情", "现代都市言情"
+            "现代言情", "现言", "都市言情", "言情都市", "都市情缘", "职场丽人",
+            "总裁", "豪门", "甜宠", "高干", "娱乐圈", "婚恋", "职场言情", "现代都市言情"
         ]
         if modernRomanceSpecific.contains(where: { compact.contains($0) }) {
             let score = (compact == "现代言情" || compact == "都市言情" || compact == "现言") ? 3 : 2
@@ -1127,7 +1181,7 @@ public struct JinjiangRankingProvider: Sendable {
     }
 
     public static func supports(_ category: RecommendationCategory) -> Bool {
-        category.section == .femaleAndRomance
+        OfficialRankingPlatform.jinjiang.supports(category)
     }
 
     public static func virtualSource() -> BookSource {
@@ -1163,19 +1217,22 @@ public struct JinjiangRankingProvider: Sendable {
         let isAppChannelJSON: Bool
         let novelClassKeywords: [String]?
         let skipCompletedSummary: Bool
+        let onlyCompleted: Bool
 
         init(
             urlString: String,
             kindTitle: String,
             isAppChannelJSON: Bool,
             novelClassKeywords: [String]? = nil,
-            skipCompletedSummary: Bool = false
+            skipCompletedSummary: Bool = false,
+            onlyCompleted: Bool = false
         ) {
             self.urlString = urlString
             self.kindTitle = kindTitle
             self.isAppChannelJSON = isAppChannelJSON
             self.novelClassKeywords = novelClassKeywords
             self.skipCompletedSummary = skipCompletedSummary
+            self.onlyCompleted = onlyCompleted
         }
     }
 
@@ -1183,6 +1240,27 @@ public struct JinjiangRankingProvider: Sendable {
         // Use fbsj=6 (last 6 months) and fbsj=12 (last 12 months) instead of all-time sortType=0
         // so Jinjiang rankings surface current-year active hits instead of 5-year-old classics.
         switch category.id {
+        case RecommendationCategory.completed.id:
+            return [
+                EndpointSpec(
+                    urlString: "https://www.jjwxc.net/bookbase.php?fw=0&ycx=1&xx=1&sd=4&fbsj=12&sortType=2&page=\(page)",
+                    kindTitle: "晋江近期完结古言",
+                    isAppChannelJSON: false,
+                    onlyCompleted: true
+                ),
+                EndpointSpec(
+                    urlString: "https://www.jjwxc.net/bookbase.php?fw=0&ycx=1&xx=1&sd=1&fbsj=12&sortType=2&page=\(page)",
+                    kindTitle: "晋江近期完结现言",
+                    isAppChannelJSON: false,
+                    onlyCompleted: true
+                ),
+                EndpointSpec(
+                    urlString: "https://www.jjwxc.net/bookbase.php?fw=0&ycx=1&xx=2&sd=0&fbsj=12&sortType=2&page=\(page)",
+                    kindTitle: "晋江近期完结纯爱",
+                    isAppChannelJSON: false,
+                    onlyCompleted: true
+                )
+            ]
         case RecommendationCategory.ancientRomance.id:
             var list = [
                 EndpointSpec(
@@ -1286,28 +1364,6 @@ public struct JinjiangRankingProvider: Sendable {
                 isAppChannelJSON: false
             ))
             return list
-        case RecommendationCategory.baihe.id:
-            var list = [
-                EndpointSpec(
-                    urlString: "https://www.jjwxc.net/bookbase.php?fw=0&ycx=1&xx=3&sd=0&fbsj=6&sortType=2&page=\(page)",
-                    kindTitle: "晋江百合新榜",
-                    isAppChannelJSON: false
-                )
-            ]
-            if page == 1 {
-                list.append(EndpointSpec(
-                    urlString: "https://app-cdn.jjwxc.net/bookstore/getFullPageV1?channel=bh&version=3",
-                    kindTitle: "晋江百合金榜",
-                    isAppChannelJSON: true,
-                    skipCompletedSummary: true
-                ))
-            }
-            list.append(EndpointSpec(
-                urlString: "https://www.jjwxc.net/bookbase.php?fw=0&ycx=1&xx=3&sd=0&fbsj=12&sortType=2&page=\(page)",
-                kindTitle: "晋江百合年榜",
-                isAppChannelJSON: false
-            ))
-            return list
         default:
             return []
         }
@@ -1334,7 +1390,7 @@ public struct JinjiangRankingProvider: Sendable {
                 )
             }
             let html = Self.decodeJinjiangHTML(response)
-            return Self.parseBookbaseHTML(html, kindTitle: spec.kindTitle)
+            return Self.parseBookbaseHTML(html, kindTitle: spec.kindTitle, onlyCompleted: spec.onlyCompleted)
         } catch {
             return []
         }
@@ -1355,7 +1411,7 @@ public struct JinjiangRankingProvider: Sendable {
         return decoded
     }
 
-    public static func parseBookbaseHTML(_ html: String, kindTitle: String) -> [SearchBook] {
+    public static func parseBookbaseHTML(_ html: String, kindTitle: String, onlyCompleted: Bool = false) -> [SearchBook] {
         guard let doc = try? SwiftSoup.parse(html),
               let rows = try? doc.select("table.cytable tr") else { return [] }
         var books: [SearchBook] = []
@@ -1381,6 +1437,9 @@ public struct JinjiangRankingProvider: Sendable {
             let tooltip = ((try? link.attr("title")) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let typeText = ((try? cells.get(2).text()) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let progressText = ((try? cells.get(3).text()) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if onlyCompleted && !progressText.contains("完结") {
+                continue
+            }
             let wordCountText = ((try? cells.get(4).text()) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
 
             var introText: String?
@@ -1688,14 +1747,14 @@ public struct QidianRankingProvider: Sendable {
     }
 
     private static func endpointSpecs(for category: RecommendationCategory, page: Int, now: Date) -> [EndpointSpec] {
-        // Focus strictly on current-month yuepiao (月票榜), live hotsales (畅销榜), and newbook (新书榜),
-        // dropping readindex (which mixes old completed classics like 诡秘之主 at #1) and limiting monthly history.
+        // Strictly use current-month yuepiao (月票榜) and live hotsales (畅销榜) + 1..2 recent months:
+        // live benchmarks proved yuepiao/hotsales hit ~100% on free sources, whereas pre-VIP newbook hits ~0%
+        // and readindex mixes in multi-year completed classics.
         if category.id == RecommendationCategory.rankings.id {
             if page == 1 {
                 var specs = [
                     EndpointSpec(urlString: "https://m.qidian.com/rank/yuepiao/catid-1/", kindTitle: "起点月票榜"),
-                    EndpointSpec(urlString: "https://m.qidian.com/rank/hotsales/catid-1/", kindTitle: "起点畅销榜"),
-                    EndpointSpec(urlString: "https://m.qidian.com/rank/newbook/catid-1/", kindTitle: "起点新书榜")
+                    EndpointSpec(urlString: "https://m.qidian.com/rank/hotsales/catid-1/", kindTitle: "起点畅销榜")
                 ]
                 for back in 1...3 {
                     let ym = OfficialRankingHelpers.yearMonthString(monthsBack: back, from: now)
@@ -1735,16 +1794,13 @@ public struct QidianRankingProvider: Sendable {
         }
 
         if page == 1 {
-            // Order by ranking tier first so current-month yuepiao/hotsales/newbook lead before prior months.
+            // Order by ranking tier first so current-month yuepiao and hotsales lead before recent months.
             var specs: [EndpointSpec] = []
             for pair in catPairs {
                 specs.append(EndpointSpec(urlString: "https://m.qidian.com/rank/yuepiao/catid\(pair.id)/", kindTitle: pair.title))
             }
             for pair in catPairs {
                 specs.append(EndpointSpec(urlString: "https://m.qidian.com/rank/hotsales/catid\(pair.id)/", kindTitle: pair.title))
-            }
-            for pair in catPairs {
-                specs.append(EndpointSpec(urlString: "https://m.qidian.com/rank/newbook/catid\(pair.id)/", kindTitle: pair.title))
             }
             let historyCount = (catPairs.count == 1) ? 3 : 2
             for back in 1...historyCount {
@@ -1961,12 +2017,13 @@ public struct QQReadingRankingProvider: Sendable {
         let filter: CategoryFilter?
     }
 
-    private static func rankURL(slug: String, page: Int) -> String {
+    // cycle: 2=上架120天内(100% live hit), 3=上架300天内(88% live hit), avoiding cycle-1 (30d unscraped fanfic).
+    private static func rankURL(slug: String, cycle: Int = 2, page: Int) -> String {
         let clamped = min(max(page, 1), 8)
         if clamped == 1 {
-            return "https://book.qq.com/book-rank/\(slug)/cycle-1"
+            return "https://book.qq.com/book-rank/\(slug)/cycle-\(cycle)"
         }
-        return "https://book.qq.com/book-rank/\(slug)/cycle-1-\(clamped)"
+        return "https://book.qq.com/book-rank/\(slug)/cycle-\(cycle)-\(clamped)"
     }
 
     // URL slots: /book-cate/{cat1}-{cat2}-{status}-{free}-{words}-{updateTime}-{sort}-{page}
@@ -2003,13 +2060,13 @@ public struct QQReadingRankingProvider: Sendable {
     ) -> [EndpointSpec] {
         guard page == 1 else { return [] }
         let sellSlug = isFemale ? "female-sell" : "male-sell"
-        let newSlug = isFemale ? "female-new" : "male-new"
+        // Prioritize cycle-2 (上架120天内) and cycle-3 (上架300天内): both are strictly within 1 year AND 88%-100% readable!
         var specs: [EndpointSpec] = []
         for p in 1...3 {
-            specs.append(EndpointSpec(urlString: rankURL(slug: sellSlug, page: p), kindTitle: title, forcedStatus: nil, filter: filter))
+            specs.append(EndpointSpec(urlString: rankURL(slug: sellSlug, cycle: 2, page: p), kindTitle: title, forcedStatus: nil, filter: filter))
         }
-        for p in 1...2 {
-            specs.append(EndpointSpec(urlString: rankURL(slug: newSlug, page: p), kindTitle: title, forcedStatus: nil, filter: filter))
+        for p in 1...3 {
+            specs.append(EndpointSpec(urlString: rankURL(slug: sellSlug, cycle: 3, page: p), kindTitle: title, forcedStatus: nil, filter: filter))
         }
         return specs
     }
@@ -2017,25 +2074,25 @@ public struct QQReadingRankingProvider: Sendable {
     private static func endpointSpecs(for category: RecommendationCategory, page: Int) -> [EndpointSpec] {
         switch category.id {
         case RecommendationCategory.rankings.id:
-            let rankStart = (max(page, 1) - 1) * 3 + 1
-            let rankEnd = min(rankStart + 2, 8)
+            let rankStart = (max(page, 1) - 1) * 2 + 1
+            let rankEnd = min(rankStart + 1, 8)
             guard rankStart <= rankEnd else { return [] }
             var specs: [EndpointSpec] = []
             for p in rankStart...rankEnd {
-                specs.append(EndpointSpec(urlString: rankURL(slug: "male-sell", page: p), kindTitle: "QQ阅读热销榜", forcedStatus: nil, filter: nil))
-                specs.append(EndpointSpec(urlString: rankURL(slug: "male-new", page: p), kindTitle: "QQ阅读新书榜", forcedStatus: nil, filter: nil))
-                specs.append(EndpointSpec(urlString: rankURL(slug: "female-sell", page: p), kindTitle: "QQ阅读女频热销", forcedStatus: nil, filter: nil))
-                specs.append(EndpointSpec(urlString: rankURL(slug: "female-new", page: p), kindTitle: "QQ阅读女频新书", forcedStatus: nil, filter: nil))
+                specs.append(EndpointSpec(urlString: rankURL(slug: "male-sell", cycle: 2, page: p), kindTitle: "QQ阅读120天热销", forcedStatus: nil, filter: nil))
+                specs.append(EndpointSpec(urlString: rankURL(slug: "male-sell", cycle: 3, page: p), kindTitle: "QQ阅读年度热销", forcedStatus: nil, filter: nil))
+                specs.append(EndpointSpec(urlString: rankURL(slug: "female-sell", cycle: 2, page: p), kindTitle: "QQ阅读女频120天热销", forcedStatus: nil, filter: nil))
+                specs.append(EndpointSpec(urlString: rankURL(slug: "female-sell", cycle: 3, page: p), kindTitle: "QQ阅读女频年度热销", forcedStatus: nil, filter: nil))
             }
             return specs
         case RecommendationCategory.completed.id:
-            let rankStart = (max(page, 1) - 1) * 3 + 1
-            let rankEnd = min(rankStart + 2, 8)
+            let rankStart = (max(page, 1) - 1) * 2 + 1
+            let rankEnd = min(rankStart + 1, 8)
             guard rankStart <= rankEnd else { return [] }
             var specs: [EndpointSpec] = []
             for p in rankStart...rankEnd {
-                specs.append(EndpointSpec(urlString: rankURL(slug: "male-finish", page: p), kindTitle: "QQ阅读完本榜", forcedStatus: "完结", filter: nil))
-                specs.append(EndpointSpec(urlString: rankURL(slug: "female-finish", page: p), kindTitle: "QQ阅读女频完本", forcedStatus: "完结", filter: nil))
+                specs.append(EndpointSpec(urlString: rankURL(slug: "male-finish", cycle: 3, page: p), kindTitle: "QQ阅读近期完本", forcedStatus: "完结", filter: nil))
+                specs.append(EndpointSpec(urlString: rankURL(slug: "female-finish", cycle: 3, page: p), kindTitle: "QQ阅读女频近期完本", forcedStatus: "完结", filter: nil))
             }
             return specs
         case RecommendationCategory.xuanhuan.id:
@@ -2248,10 +2305,9 @@ public struct WeReadRankingProvider: Sendable {
         let specs = Self.endpointSpecs(for: category, page: targetPage)
         guard !specs.isEmpty else { return [] }
 
-        let preferRecent = category.id != RecommendationCategory.completed.id
+        let isCompletedCategory = category.id == RecommendationCategory.completed.id
         var freshBatches: [(Int, [SearchBook])] = []
         var olderBatches: [(Int, [SearchBook])] = []
-        var allBatches: [(Int, [SearchBook])] = []
 
         await withTaskGroup(of: (Int, PartitionedBooks).self) { group in
             for (index, spec) in specs.enumerated() {
@@ -2262,20 +2318,16 @@ public struct WeReadRankingProvider: Sendable {
             for await (index, part) in group {
                 freshBatches.append((index, part.fresh))
                 olderBatches.append((index, part.older))
-                allBatches.append((index, part.allInOrder))
             }
         }
 
-        guard preferRecent else {
-            return OfficialRankingHelpers.mergeOrderedBatches(allBatches)
-        }
         let freshMerged = OfficialRankingHelpers.mergeOrderedBatches(freshBatches)
-        if freshMerged.count >= 10 {
+        if isCompletedCategory || freshMerged.count >= 6 {
             return freshMerged
         }
-        // Fallback if a small category has fewer than 10 fresh/serializing titles: append older titles after fresh ones.
+        // Lightweight supplement fallback only if fewer than 6 fresh titles exist in this batch.
         let combinedBatches = freshBatches + olderBatches.map { ($0.0 + specs.count, $0.1) }
-        return OfficialRankingHelpers.mergeOrderedBatches(combinedBatches)
+        return Array(OfficialRankingHelpers.mergeOrderedBatches(combinedBatches).prefix(20))
     }
 
     private struct PartitionedBooks: Sendable {
@@ -2320,46 +2372,36 @@ public struct WeReadRankingProvider: Sendable {
     }
 
     private static func endpointSpecs(for category: RecommendationCategory, page: Int) -> [EndpointSpec] {
+        // Lightweight supplement: 2 pages per category focused on 2025-2026 serializing & recent titles.
         switch category.id {
         case RecommendationCategory.rankings.id:
-            return multiPageSpecs(slug: "general_novel_rising", isRank: true, title: "微信读书小说榜", page: page, pagesPerBatch: 4)
-                + multiPageSpecs(slug: "hot_search", isRank: true, title: "微信读书热搜", page: page, pagesPerBatch: 2, onlyNovels: true)
-                + multiPageSpecs(slug: "all", isRank: true, title: "微信读书总榜", page: page, pagesPerBatch: 3, onlyNovels: true)
+            return multiPageSpecs(slug: "general_novel_rising", isRank: true, title: "微信读书小说飙升", page: page, pagesPerBatch: 2)
         case RecommendationCategory.completed.id:
-            return multiPageSpecs(slug: "general_novel_rising", isRank: true, title: "微信读书完结榜", page: page, pagesPerBatch: 3, onlyCompleted: true, onlyNovels: true)
-                + multiPageSpecs(slug: "1900001", isRank: false, title: "微信读书男频完结", page: page, pagesPerBatch: 3, onlyCompleted: true)
-                + multiPageSpecs(slug: "2000001", isRank: false, title: "微信读书女频完结", page: page, pagesPerBatch: 3, onlyCompleted: true)
+            return multiPageSpecs(slug: "general_novel_rising", isRank: true, title: "微信读书近期完结", page: page, pagesPerBatch: 2, onlyCompleted: true, onlyNovels: true)
         case RecommendationCategory.xuanhuan.id:
-            return multiPageSpecs(slug: "1900001", isRank: false, title: "微信读书玄幻", page: page, pagesPerBatch: 4)
-                + multiPageSpecs(slug: "1900006", isRank: false, title: "微信读书奇幻", page: page, pagesPerBatch: 3)
+            return multiPageSpecs(slug: "1900001", isRank: false, title: "微信读书玄幻", page: page, pagesPerBatch: 2)
         case RecommendationCategory.xianxia.id:
-            return multiPageSpecs(slug: "1900003", isRank: false, title: "微信读书仙侠武侠", page: page, pagesPerBatch: 6)
+            return multiPageSpecs(slug: "1900003", isRank: false, title: "微信读书仙侠武侠", page: page, pagesPerBatch: 2)
         case RecommendationCategory.urban.id:
-            return multiPageSpecs(slug: "1900002", isRank: false, title: "微信读书都市", page: page, pagesPerBatch: 4)
-                + multiPageSpecs(slug: "1900005", isRank: false, title: "微信读书异术超能", page: page, pagesPerBatch: 3)
+            return multiPageSpecs(slug: "1900002", isRank: false, title: "微信读书都市", page: page, pagesPerBatch: 2)
         case RecommendationCategory.history.id:
-            return multiPageSpecs(slug: "1900008", isRank: false, title: "微信读书历史架空", page: page, pagesPerBatch: 4)
-                + multiPageSpecs(slug: "1900013", isRank: false, title: "微信读书军事", page: page, pagesPerBatch: 3)
+            return multiPageSpecs(slug: "1900008", isRank: false, title: "微信读书历史架空", page: page, pagesPerBatch: 2)
         case RecommendationCategory.scifi.id:
-            return multiPageSpecs(slug: "1900010", isRank: false, title: "微信读书科幻", page: page, pagesPerBatch: 4)
-                + multiPageSpecs(slug: "1900011", isRank: false, title: "微信读书时空穿梭", page: page, pagesPerBatch: 3)
+            return multiPageSpecs(slug: "1900010", isRank: false, title: "微信读书科幻", page: page, pagesPerBatch: 2)
         case RecommendationCategory.gaming.id:
-            return multiPageSpecs(slug: "1900009", isRank: false, title: "微信读书游戏竞技", page: page, pagesPerBatch: 6)
+            return multiPageSpecs(slug: "1900009", isRank: false, title: "微信读书游戏竞技", page: page, pagesPerBatch: 2)
         case RecommendationCategory.mystery.id:
-            return multiPageSpecs(slug: "1900012", isRank: false, title: "微信读书悬疑灵异", page: page, pagesPerBatch: 6)
+            return multiPageSpecs(slug: "1900012", isRank: false, title: "微信读书悬疑灵异", page: page, pagesPerBatch: 2)
         case RecommendationCategory.lightnovel.id:
-            return multiPageSpecs(slug: "1900007", isRank: false, title: "微信读书同人衍生", page: page, pagesPerBatch: 6)
+            return multiPageSpecs(slug: "1900007", isRank: false, title: "微信读书轻小说同人", page: page, pagesPerBatch: 2)
         case RecommendationCategory.ancientRomance.id:
-            return multiPageSpecs(slug: "2000005", isRank: false, title: "微信读书古言", page: page, pagesPerBatch: 4)
-                + multiPageSpecs(slug: "2000001", isRank: false, title: "微信读书穿越架空", page: page, pagesPerBatch: 3)
+            return multiPageSpecs(slug: "2000005", isRank: false, title: "微信读书古言", page: page, pagesPerBatch: 2)
         case RecommendationCategory.modernRomance.id:
-            return multiPageSpecs(slug: "2000003", isRank: false, title: "微信读书现言", page: page, pagesPerBatch: 4)
-                + multiPageSpecs(slug: "2000002", isRank: false, title: "微信读书豪门世家", page: page, pagesPerBatch: 3)
+            return multiPageSpecs(slug: "2000003", isRank: false, title: "微信读书现言", page: page, pagesPerBatch: 2)
         case RecommendationCategory.danmei.id:
-            return multiPageSpecs(slug: "2000015", isRank: false, title: "微信读书纯爱", page: page, pagesPerBatch: 6)
+            return multiPageSpecs(slug: "2000015", isRank: false, title: "微信读书纯爱", page: page, pagesPerBatch: 2)
         case RecommendationCategory.youthRomance.id:
-            return multiPageSpecs(slug: "2000011", isRank: false, title: "微信读书青春言情", page: page, pagesPerBatch: 4)
-                + multiPageSpecs(slug: "2000006", isRank: false, title: "微信读书快穿", page: page, pagesPerBatch: 3)
+            return multiPageSpecs(slug: "2000011", isRank: false, title: "微信读书青春言情", page: page, pagesPerBatch: 2)
         default:
             return []
         }
@@ -2384,7 +2426,7 @@ public struct WeReadRankingProvider: Sendable {
                 kindTitle: spec.kindTitle,
                 onlyCompleted: spec.onlyCompleted,
                 onlyNovels: spec.onlyNovels,
-                minimumPublishYear: 2024
+                minimumPublishYear: 2025
             )
         } catch {
             return PartitionedBooks(fresh: [], older: [], allInOrder: [])
@@ -2494,9 +2536,9 @@ public struct WeReadRankingProvider: Sendable {
     }
 }
 
-public struct QimaoRankingProvider: Sendable {
-    public static let virtualSourceURL = OfficialRankingPlatform.qimao.virtualSourceURL
-    public static let virtualSourceName = OfficialRankingPlatform.qimao.displayName
+public struct FanqieRankingProvider: Sendable {
+    public static let virtualSourceURL = OfficialRankingPlatform.fanqie.virtualSourceURL
+    public static let virtualSourceName = OfficialRankingPlatform.fanqie.displayName
 
     private let transport: any HTTPTransport
     private let timeout: TimeInterval
@@ -2510,371 +2552,388 @@ public struct QimaoRankingProvider: Sendable {
     }
 
     public static func supports(_ category: RecommendationCategory) -> Bool {
-        OfficialRankingPlatform.qimao.supports(category)
+        OfficialRankingPlatform.fanqie.supports(category)
     }
 
     public static func virtualSource() -> BookSource {
-        OfficialRankingPlatform.qimao.virtualSource()
+        OfficialRankingPlatform.fanqie.virtualSource()
     }
 
-    public func fetch(category: RecommendationCategory, page: Int = 1) async -> [SearchBook] {
+    public func fetch(category: RecommendationCategory, page: Int = 1, now: Date = Date()) async -> [SearchBook] {
         guard Self.supports(category) else { return [] }
         let targetPage = max(page, 1)
+        let currentYear = Calendar(identifier: .gregorian).component(.year, from: now)
+        let minCreateYear = max(currentYear - 1, 2025)
         let specs = Self.endpointSpecs(for: category, page: targetPage)
         guard !specs.isEmpty else { return [] }
 
-        var indexedBatches: [(Int, [SearchBook])] = []
-        await withTaskGroup(of: (Int, [SearchBook]).self) { group in
+        var recentBatches: [(Int, [SearchBook])] = []
+        var fallbackBatches: [(Int, [SearchBook])] = []
+        await withTaskGroup(of: (Int, PartitionedFanqie).self) { group in
             for (index, spec) in specs.enumerated() {
                 group.addTask {
-                    (index, await fetchSpec(spec))
+                    (index, await fetchSpec(spec, minCreateYear: minCreateYear))
                 }
             }
-            for await item in group {
-                indexedBatches.append(item)
+            for await (index, part) in group {
+                recentBatches.append((index, part.recent))
+                fallbackBatches.append((index, part.fallbackRecent))
             }
         }
-        return OfficialRankingHelpers.mergeOrderedBatches(indexedBatches)
+        let recent = OfficialRankingHelpers.mergeOrderedBatches(recentBatches)
+        if recent.count >= 15 {
+            return recent
+        }
+        // Gentle fallback to 2-year window only when a niche category has fewer than 15 1-year hits.
+        let combined = recentBatches + fallbackBatches.map { ($0.0 + specs.count, $0.1) }
+        return OfficialRankingHelpers.mergeOrderedBatches(combined)
+    }
+
+    private struct PartitionedFanqie: Sendable {
+        let recent: [SearchBook]
+        let fallbackRecent: [SearchBook]
     }
 
     private struct EndpointSpec: Sendable {
         let urlString: String
         let kindTitle: String
-        let isShukuList: Bool
-        let forcedStatus: String?
-        let categoryKeywords: [String]?
-
-        init(
-            urlString: String,
-            kindTitle: String,
-            isShukuList: Bool,
-            forcedStatus: String? = nil,
-            categoryKeywords: [String]? = nil
-        ) {
-            self.urlString = urlString
-            self.kindTitle = kindTitle
-            self.isShukuList = isShukuList
-            self.forcedStatus = forcedStatus
-            self.categoryKeywords = categoryKeywords
-        }
+        let onlyCompleted: Bool
     }
 
-    // Slot 6 in /shuku/a-{cid}-a-a-a-{status}-a-click-{page}/: "0"=连载中(100% live serials), "1"=已完结, "a"=全部.
-    private static func shukuURL(categoryID: String, serialStatus: String = "0", page: Int) -> String {
-        "https://www.qimao.com/shuku/a-\(categoryID)-a-a-a-\(serialStatus)-a-click-\(max(page, 1))/"
+    private static func apiURL(categoryID: Int, gender: Int, creationStatus: Int, offset: Int, limit: Int = 50) -> String {
+        "https://novel.snssdk.com/api/novel/channel/homepage/new_category/book_list/v1/?aid=1967&category_id=\(categoryID)&gender=\(gender)&creation_status=\(creationStatus)&limit=\(limit)&offset=\(max(offset, 0))"
     }
 
-    private static func multiPageShukuSpecs(
-        categoryID: String,
+    private static func multiPageSpecs(
+        categoryID: Int,
+        gender: Int,
+        creationStatus: Int,
         title: String,
-        serialStatus: String = "0",
         page: Int,
-        pagesPerBatch: Int = 5
+        batchesPerPage: Int = 2,
+        onlyCompleted: Bool = false
     ) -> [EndpointSpec] {
-        let start = (max(page, 1) - 1) * pagesPerBatch + 1
-        let end = start + pagesPerBatch - 1
-        let forced = serialStatus == "0" ? "连载" : (serialStatus == "1" ? "完结" : nil)
-        return (start...end).map { p in
+        let base = (max(page, 1) - 1) * batchesPerPage
+        return (0..<batchesPerPage).map { step in
             EndpointSpec(
-                urlString: shukuURL(categoryID: categoryID, serialStatus: serialStatus, page: p),
+                urlString: apiURL(categoryID: categoryID, gender: gender, creationStatus: creationStatus, offset: (base + step) * 50),
                 kindTitle: title,
-                isShukuList: true,
-                forcedStatus: forced
+                onlyCompleted: onlyCompleted
             )
         }
-    }
-
-    private static func dailyRankingSpecs(
-        isFemale: Bool,
-        title: String,
-        keywords: [String],
-        page: Int
-    ) -> [EndpointSpec] {
-        guard page == 1 else { return [] }
-        let channel = isFemale ? "girl" : "boy"
-        return [
-            EndpointSpec(
-                urlString: "https://www.qimao.com/paihang/\(channel)/hot/date/",
-                kindTitle: title,
-                isShukuList: false,
-                categoryKeywords: keywords
-            ),
-            EndpointSpec(
-                urlString: "https://www.qimao.com/paihang/\(channel)/new/date/",
-                kindTitle: title,
-                isShukuList: false,
-                categoryKeywords: keywords
-            )
-        ]
     }
 
     private static func endpointSpecs(for category: RecommendationCategory, page: Int) -> [EndpointSpec] {
+        // creation_status: 1=连载中, 0=已完结. Never includes 704 (双女主/百合).
         switch category.id {
         case RecommendationCategory.rankings.id:
-            if page == 1 {
-                return [
-                    EndpointSpec(urlString: "https://www.qimao.com/paihang/boy/hot/date/", kindTitle: "七猫男频大热", isShukuList: false),
-                    EndpointSpec(urlString: "https://www.qimao.com/paihang/boy/new/date/", kindTitle: "七猫男频新书", isShukuList: false),
-                    EndpointSpec(urlString: "https://www.qimao.com/paihang/girl/hot/date/", kindTitle: "七猫女频大热", isShukuList: false),
-                    EndpointSpec(urlString: "https://www.qimao.com/paihang/girl/new/date/", kindTitle: "七猫女频新书", isShukuList: false),
-                    EndpointSpec(urlString: "https://www.qimao.com/paihang/boy/hot/month/", kindTitle: "七猫男频月榜", isShukuList: false),
-                    EndpointSpec(urlString: "https://www.qimao.com/paihang/girl/hot/month/", kindTitle: "七猫女频月榜", isShukuList: false),
-                    EndpointSpec(urlString: shukuURL(categoryID: "a", serialStatus: "0", page: 1), kindTitle: "七猫连载人气", isShukuList: true, forcedStatus: "连载"),
-                    EndpointSpec(urlString: shukuURL(categoryID: "a", serialStatus: "0", page: 2), kindTitle: "七猫连载人气", isShukuList: true, forcedStatus: "连载"),
-                    EndpointSpec(urlString: shukuURL(categoryID: "a", serialStatus: "0", page: 3), kindTitle: "七猫连载人气", isShukuList: true, forcedStatus: "连载")
-                ]
-            }
-            let start = (page - 1) * 4
-            return (start...(start + 3)).map { p in
-                EndpointSpec(urlString: shukuURL(categoryID: "a", serialStatus: "0", page: p), kindTitle: "七猫连载人气", isShukuList: true, forcedStatus: "连载")
-            }
+            return multiPageSpecs(categoryID: 257, gender: 1, creationStatus: 1, title: "番茄玄幻热榜", page: page, batchesPerPage: 1)
+                + multiPageSpecs(categoryID: 261, gender: 1, creationStatus: 1, title: "番茄都市热榜", page: page, batchesPerPage: 1)
+                + multiPageSpecs(categoryID: 1140, gender: 1, creationStatus: 1, title: "番茄仙侠热榜", page: page, batchesPerPage: 1)
+                + multiPageSpecs(categoryID: 246, gender: 0, creationStatus: 1, title: "番茄古言热榜", page: page, batchesPerPage: 1)
+                + multiPageSpecs(categoryID: 748, gender: 0, creationStatus: 1, title: "番茄现言热榜", page: page, batchesPerPage: 1)
         case RecommendationCategory.completed.id:
-            if page == 1 {
-                return [
-                    EndpointSpec(urlString: "https://www.qimao.com/paihang/boy/over/date/", kindTitle: "七猫男频完结", isShukuList: false, forcedStatus: "完结"),
-                    EndpointSpec(urlString: "https://www.qimao.com/paihang/girl/over/date/", kindTitle: "七猫女频完结", isShukuList: false, forcedStatus: "完结"),
-                    EndpointSpec(urlString: "https://www.qimao.com/paihang/boy/over/month/", kindTitle: "七猫男频完结月榜", isShukuList: false, forcedStatus: "完结"),
-                    EndpointSpec(urlString: "https://www.qimao.com/paihang/girl/over/month/", kindTitle: "七猫女频完结月榜", isShukuList: false, forcedStatus: "完结"),
-                    EndpointSpec(urlString: shukuURL(categoryID: "a", serialStatus: "1", page: 1), kindTitle: "七猫完结人气", isShukuList: true, forcedStatus: "完结"),
-                    EndpointSpec(urlString: shukuURL(categoryID: "a", serialStatus: "1", page: 2), kindTitle: "七猫完结人气", isShukuList: true, forcedStatus: "完结")
-                ]
-            }
-            let start = (page - 1) * 3
-            return (start...(start + 2)).map { p in
-                EndpointSpec(urlString: shukuURL(categoryID: "a", serialStatus: "1", page: p), kindTitle: "七猫完结人气", isShukuList: true, forcedStatus: "完结")
-            }
+            return multiPageSpecs(categoryID: 257, gender: 1, creationStatus: 0, title: "番茄近期完结玄幻", page: page, batchesPerPage: 1, onlyCompleted: true)
+                + multiPageSpecs(categoryID: 261, gender: 1, creationStatus: 0, title: "番茄近期完结都市", page: page, batchesPerPage: 1, onlyCompleted: true)
+                + multiPageSpecs(categoryID: 1140, gender: 1, creationStatus: 0, title: "番茄近期完结仙侠", page: page, batchesPerPage: 1, onlyCompleted: true)
+                + multiPageSpecs(categoryID: 246, gender: 0, creationStatus: 0, title: "番茄近期完结古言", page: page, batchesPerPage: 1, onlyCompleted: true)
+                + multiPageSpecs(categoryID: 748, gender: 0, creationStatus: 0, title: "番茄近期完结现言", page: page, batchesPerPage: 1, onlyCompleted: true)
         case RecommendationCategory.xuanhuan.id:
-            return dailyRankingSpecs(isFemale: false, title: "七猫玄幻日榜", keywords: ["玄幻", "奇幻", "异世", "高武"], page: page)
-                + multiPageShukuSpecs(categoryID: "202", title: "七猫玄幻奇幻", serialStatus: "0", page: page, pagesPerBatch: 5)
+            return multiPageSpecs(categoryID: 257, gender: 1, creationStatus: 1, title: "番茄玄幻脑洞", page: page, batchesPerPage: 2)
+                + multiPageSpecs(categoryID: 258, gender: 1, creationStatus: 1, title: "番茄传统玄幻", page: page, batchesPerPage: 1)
+                + multiPageSpecs(categoryID: 1141, gender: 1, creationStatus: 1, title: "番茄西方奇幻", page: page, batchesPerPage: 1)
         case RecommendationCategory.xianxia.id:
-            return dailyRankingSpecs(isFemale: false, title: "七猫仙侠日榜", keywords: ["武侠", "仙侠", "修仙", "修真"], page: page)
-                + multiPageShukuSpecs(categoryID: "205", title: "七猫武侠仙侠", serialStatus: "0", page: page, pagesPerBatch: 5)
+            return multiPageSpecs(categoryID: 1140, gender: 1, creationStatus: 1, title: "番茄东方仙侠", page: page, batchesPerPage: 3)
         case RecommendationCategory.urban.id:
-            return dailyRankingSpecs(isFemale: false, title: "七猫都市日榜", keywords: ["都市", "职场", "生活", "战神"], page: page)
-                + multiPageShukuSpecs(categoryID: "203", title: "七猫都市", serialStatus: "0", page: page, pagesPerBatch: 5)
+            return multiPageSpecs(categoryID: 261, gender: 1, creationStatus: 1, title: "番茄都市日常", page: page, batchesPerPage: 2)
+                + multiPageSpecs(categoryID: 262, gender: 1, creationStatus: 1, title: "番茄都市脑洞", page: page, batchesPerPage: 2)
+                + multiPageSpecs(categoryID: 1014, gender: 1, creationStatus: 1, title: "番茄都市高武", page: page, batchesPerPage: 1)
         case RecommendationCategory.history.id:
-            return dailyRankingSpecs(isFemale: false, title: "七猫历史日榜", keywords: ["历史", "架空", "军事", "战争"], page: page)
-                + multiPageShukuSpecs(categoryID: "56", title: "七猫历史", serialStatus: "0", page: page, pagesPerBatch: 4)
-                + multiPageShukuSpecs(categoryID: "60", title: "七猫军事", serialStatus: "0", page: page, pagesPerBatch: 3)
+            return multiPageSpecs(categoryID: 273, gender: 1, creationStatus: 1, title: "番茄历史古代", page: page, batchesPerPage: 2)
+                + multiPageSpecs(categoryID: 272, gender: 1, creationStatus: 1, title: "番茄历史脑洞", page: page, batchesPerPage: 1)
+                + multiPageSpecs(categoryID: 504, gender: 1, creationStatus: 1, title: "番茄抗战谍战", page: page, batchesPerPage: 1)
         case RecommendationCategory.scifi.id:
-            return dailyRankingSpecs(isFemale: false, title: "七猫科幻日榜", keywords: ["科幻", "末世", "星际", "机甲"], page: page)
-                + multiPageShukuSpecs(categoryID: "64", title: "七猫科幻", serialStatus: "0", page: page, pagesPerBatch: 5)
+            return multiPageSpecs(categoryID: 8, gender: 1, creationStatus: 1, title: "番茄科幻末世", page: page, batchesPerPage: 3)
         case RecommendationCategory.gaming.id:
-            return dailyRankingSpecs(isFemale: false, title: "七猫游戏日榜", keywords: ["游戏", "网游", "电竞", "体育"], page: page)
-                + multiPageShukuSpecs(categoryID: "75", title: "七猫游戏", serialStatus: "0", page: page, pagesPerBatch: 4)
-                + multiPageShukuSpecs(categoryID: "206", title: "七猫体育", serialStatus: "0", page: page, pagesPerBatch: 3)
+            return multiPageSpecs(categoryID: 746, gender: 1, creationStatus: 1, title: "番茄游戏体育", page: page, batchesPerPage: 3)
         case RecommendationCategory.mystery.id:
-            return dailyRankingSpecs(isFemale: false, title: "七猫悬疑日榜", keywords: ["悬疑", "奇闻", "灵异", "推理"], page: page)
-                + multiPageShukuSpecs(categoryID: "204", title: "七猫奇闻悬疑", serialStatus: "0", page: page, pagesPerBatch: 5)
+            return multiPageSpecs(categoryID: 751, gender: 1, creationStatus: 1, title: "番茄悬疑灵异", page: page, batchesPerPage: 2)
+                + multiPageSpecs(categoryID: 539, gender: 1, creationStatus: 1, title: "番茄悬疑脑洞", page: page, batchesPerPage: 2)
         case RecommendationCategory.lightnovel.id:
-            return dailyRankingSpecs(isFemale: false, title: "七猫N次元日榜", keywords: ["次元", "轻小说", "同人", "衍生"], page: page)
-                + multiPageShukuSpecs(categoryID: "207", title: "七猫N次元", serialStatus: "0", page: page, pagesPerBatch: 5)
+            return multiPageSpecs(categoryID: 718, gender: 1, creationStatus: 1, title: "番茄动漫衍生", page: page, batchesPerPage: 2)
+                + multiPageSpecs(categoryID: 1016, gender: 1, creationStatus: 1, title: "番茄男频衍生", page: page, batchesPerPage: 1)
         case RecommendationCategory.ancientRomance.id:
-            return dailyRankingSpecs(isFemale: true, title: "七猫古言日榜", keywords: ["古代", "古言", "宫闱", "宅斗", "穿越", "经商", "种田"], page: page)
-                + multiPageShukuSpecs(categoryID: "2", title: "七猫古言", serialStatus: "0", page: page, pagesPerBatch: 5)
+            return multiPageSpecs(categoryID: 246, gender: 0, creationStatus: 1, title: "番茄宫斗宅斗", page: page, batchesPerPage: 2)
+                + multiPageSpecs(categoryID: 1139, gender: 0, creationStatus: 1, title: "番茄古风世情", page: page, batchesPerPage: 1)
+                + multiPageSpecs(categoryID: 253, gender: 0, creationStatus: 1, title: "番茄古言脑洞", page: page, batchesPerPage: 1)
         case RecommendationCategory.modernRomance.id:
-            return dailyRankingSpecs(isFemale: true, title: "七猫现言日榜", keywords: ["现代", "现言", "总裁", "豪门", "都市", "婚恋"], page: page)
-                + multiPageShukuSpecs(categoryID: "1", title: "七猫现言", serialStatus: "0", page: page, pagesPerBatch: 5)
+            return multiPageSpecs(categoryID: 748, gender: 0, creationStatus: 1, title: "番茄豪门总裁", page: page, batchesPerPage: 2)
+                + multiPageSpecs(categoryID: 750, gender: 0, creationStatus: 1, title: "番茄职场婚恋", page: page, batchesPerPage: 1)
+                + multiPageSpecs(categoryID: 267, gender: 0, creationStatus: 1, title: "番茄现言脑洞", page: page, batchesPerPage: 1)
         case RecommendationCategory.youthRomance.id:
-            return dailyRankingSpecs(isFemale: true, title: "七猫幻言日榜", keywords: ["幻想", "青春", "校园", "快穿", "星际", "玄幻", "仙侠"], page: page)
-                + multiPageShukuSpecs(categoryID: "4", title: "七猫幻想言情", serialStatus: "0", page: page, pagesPerBatch: 5)
+            return multiPageSpecs(categoryID: 749, gender: 0, creationStatus: 1, title: "番茄青春甜宠", page: page, batchesPerPage: 2)
+                + multiPageSpecs(categoryID: 248, gender: 0, creationStatus: 1, title: "番茄玄幻言情", page: page, batchesPerPage: 2)
+        case RecommendationCategory.danmei.id:
+            return multiPageSpecs(categoryID: 275, gender: 0, creationStatus: 1, title: "番茄双男主", page: page, batchesPerPage: 3)
         default:
             return []
         }
     }
 
-    private func fetchSpec(_ spec: EndpointSpec) async -> [SearchBook] {
-        guard let url = URL(string: spec.urlString) else { return [] }
+    private func fetchSpec(_ spec: EndpointSpec, minCreateYear: Int) async -> PartitionedFanqie {
+        guard let url = URL(string: spec.urlString) else {
+            return PartitionedFanqie(recent: [], fallbackRecent: [])
+        }
         var request = URLRequest(url: url)
         request.timeoutInterval = timeout
         request.setValue(OfficialRankingHelpers.desktopUserAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue("application/json,text/plain,*/*", forHTTPHeaderField: "Accept")
         request.setValue("zh-CN,zh;q=0.9", forHTTPHeaderField: "Accept-Language")
         do {
             let response = try await transport.data(for: request)
-            guard response.statusCode == 200, !response.data.isEmpty else { return [] }
-            if spec.isShukuList {
-                return Self.parseShukuHTML(response.decodedText, kindTitle: spec.kindTitle, forcedStatus: spec.forcedStatus)
+            guard response.statusCode == 200, !response.data.isEmpty else {
+                return PartitionedFanqie(recent: [], fallbackRecent: [])
             }
-            return Self.parseRankingHTML(
-                response.decodedText,
+            return Self.parseCategoryJSONPartitioned(
+                response.data,
                 kindTitle: spec.kindTitle,
-                forcedStatus: spec.forcedStatus,
-                categoryKeywords: spec.categoryKeywords
+                minCreateYear: minCreateYear,
+                onlyCompleted: spec.onlyCompleted
             )
         } catch {
-            return []
+            return PartitionedFanqie(recent: [], fallbackRecent: [])
         }
     }
 
-    public static func parseRankingHTML(
-        _ html: String,
+    public static func parseCategoryJSON(
+        _ data: Data,
         kindTitle: String,
-        forcedStatus: String? = nil,
-        categoryKeywords: [String]? = nil
+        minCreateYear: Int = 2025,
+        onlyCompleted: Bool = false
     ) -> [SearchBook] {
-        guard let doc = try? SwiftSoup.parse(html),
-              let cards = try? doc.select("li.rank-list-item"), !cards.isEmpty() else { return [] }
-
-        var books: [SearchBook] = []
-        books.reserveCapacity(cards.size())
-        var seenURLs = Set<String>()
-
-        for card in cards.array() {
-            guard let titleLink = try? card.select("a.s-book-title").first() else { continue }
-            let rawName = ((try? titleLink.text()) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            let rawHref = ((try? titleLink.attr("href")) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            let bookURL = OfficialRankingHelpers.normalizeURL(rawHref, defaultHost: "www.qimao.com")
-            guard !rawName.isEmpty, !bookURL.isEmpty, seenURLs.insert(bookURL).inserted else { continue }
-
-            let coverRaw = ((try? card.select(".pic img").first()?.attr("src")) ?? "")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            let coverURL = OfficialRankingHelpers.normalizeURL(coverRaw, defaultHost: "cdn.qimao.com")
-
-            let author = ((try? card.select("span.s-book-info a[href*=/zuozhe/]").first()?.text()) ?? "")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            var categories: [String] = []
-            if let cateLinks = try? card.select("span.s-book-info a[href*=/shuku/]") {
-                for el in cateLinks.array() {
-                    let txt = ((try? el.text()) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !txt.isEmpty { categories.append(txt) }
-                }
-            }
-            if let categoryKeywords, !categoryKeywords.isEmpty {
-                let matched = categories.contains { cat in
-                    categoryKeywords.contains { cat.contains($0) }
-                }
-                if !matched {
-                    continue
-                }
-            }
-
-            var statusText = forcedStatus ?? ""
-            var wordCount: String?
-            if let ems = try? card.select("span.s-book-info em") {
-                for em in ems.array() {
-                    let txt = ((try? em.text()) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !txt.isEmpty else { continue }
-                    if txt.contains("完结") || txt.contains("完本") {
-                        statusText = "完结"
-                    } else if txt.contains("连载") && statusText.isEmpty {
-                        statusText = "连载"
-                    } else if txt.contains("字") || txt.contains("万") {
-                        wordCount = txt
-                    }
-                }
-            }
-
-            let intro = ((try? card.select("span.s-book-intro").first()?.text()) ?? "")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            var latestChapter = ((try? card.select("span.s-book-update a").first()?.text()) ?? "")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            if latestChapter.hasPrefix("最近更新") {
-                latestChapter = String(latestChapter.dropFirst(4)).trimmingCharacters(in: .whitespacesAndNewlines)
-            }
-
-            var kindParts = categories
-            if !statusText.isEmpty { kindParts.append(statusText) }
-
-            var book = SearchBook(
-                bookURL: bookURL,
-                origin: virtualSourceURL,
-                originName: virtualSourceName,
-                type: 0,
-                name: rawName,
-                author: author
-            )
-            book.coverURL = coverURL.hasPrefix("http") ? coverURL : nil
-            book.intro = intro.isEmpty ? nil : intro
-            book.wordCount = wordCount
-            book.latestChapterTitle = latestChapter.isEmpty ? nil : latestChapter
-            book.kind = kindParts.isEmpty ? kindTitle : kindParts.joined(separator: ",")
-            book.originOrder = Int.max - 1
-            books.append(book)
-        }
-        return books
+        parseCategoryJSONPartitioned(
+            data,
+            kindTitle: kindTitle,
+            minCreateYear: minCreateYear,
+            onlyCompleted: onlyCompleted
+        ).recent
     }
 
-    public static func parseShukuHTML(_ html: String, kindTitle: String, forcedStatus: String? = nil) -> [SearchBook] {
-        guard let doc = try? SwiftSoup.parse(html) else { return [] }
-        let cards: Elements
-        if let direct = try? doc.select("li.qm-cover-text-item"), !direct.isEmpty() {
-            cards = direct
-        } else if let fallback = try? doc.select("li:has(span.s-tit a)"), !fallback.isEmpty() {
-            cards = fallback
-        } else {
-            return []
+    private static func parseCategoryJSONPartitioned(
+        _ data: Data,
+        kindTitle: String,
+        minCreateYear: Int,
+        onlyCompleted: Bool
+    ) -> PartitionedFanqie {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let payload = root["data"] as? [String: Any],
+              let items = payload["data"] as? [[String: Any]] else {
+            return PartitionedFanqie(recent: [], fallbackRecent: [])
         }
 
-        var books: [SearchBook] = []
-        books.reserveCapacity(cards.size())
-        var seenURLs = Set<String>()
+        var recent: [SearchBook] = []
+        var fallbackRecent: [SearchBook] = []
+        var seenIDs = Set<String>()
 
-        for card in cards.array() {
-            guard let titleLink = try? card.select("span.s-tit a").first() else { continue }
-            let rawName = ((try? titleLink.text()) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            let rawHref = ((try? titleLink.attr("href")) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            let bookURL = OfficialRankingHelpers.normalizeURL(rawHref, defaultHost: "www.qimao.com")
-            guard !rawName.isEmpty, !bookURL.isEmpty, seenURLs.insert(bookURL).inserted else { continue }
+        for item in items {
+            let bookID = String(describing: item["book_id"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !bookID.isEmpty, bookID != "<null>", seenIDs.insert(bookID).inserted else { continue }
 
-            let coverRaw = ((try? card.select("img.book-cover-src").first()?.attr("src"))
-                ?? (try? card.select("img").first()?.attr("src")) ?? "")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            let coverURL = OfficialRankingHelpers.normalizeURL(coverRaw, defaultHost: "cdn.wtzw.com")
+            let rawTitle = ((item["book_name"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let cleanedTitle = OfficialRankingHelpers.cleanEditorialTitle(rawTitle)
+            guard !cleanedTitle.isEmpty else { continue }
 
-            let author = ((try? card.select("a.s-author").first()?.text()) ?? "")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            let categoryTag = ((try? card.select("a.s-category").first()?.text()) ?? "")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            let rawStatus = ((try? card.select("em.s-status").first()?.text()) ?? "")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            let statusText = forcedStatus ?? (rawStatus.contains("完结") || rawStatus.contains("完本") ? "完结" : (rawStatus.contains("连载") ? "连载" : ""))
-            let wordCount = ((try? card.select("em.s-words-num").first()?.text()) ?? "")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            let intro = ((try? card.select("span.s-desc").first()?.text()) ?? "")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let rawAuthor = ((item["author"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let author = OfficialRankingHelpers.cleanEditorialAuthor(rawAuthor)
+            let rawCategory = ((item["category"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let intro = ((item["abstract"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !RecommendationContentGuard.containsBaihe(name: cleanedTitle, kind: rawCategory, intro: intro) else {
+                continue
+            }
+
+            let statusRaw = String(describing: item["creation_status"] ?? "")
+            let isCompleted = statusRaw == "0"
+            if onlyCompleted && !isCompleted {
+                continue
+            }
+
+            let createYear = OfficialRankingHelpers.extractYear(from: item["create_time"] as? String)
+            let statusStr = isCompleted ? "完结" : (statusRaw == "1" ? "连载" : "")
+            let wordNumber = (item["word_number"] as? String)
+                ?? (item["word_number"] as? NSNumber)?.stringValue
+            let cover = ((item["thumb_url"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let scoreStr = ((item["score"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
 
             var kindParts: [String] = []
-            if !categoryTag.isEmpty { kindParts.append(categoryTag) }
-            if !statusText.isEmpty { kindParts.append(statusText) }
+            if !rawCategory.isEmpty { kindParts.append(rawCategory) }
+            if !statusStr.isEmpty { kindParts.append(statusStr) }
+            if !scoreStr.isEmpty, Double(scoreStr) ?? 0 >= 8.0 {
+                kindParts.append("\(scoreStr)分")
+            }
 
             var book = SearchBook(
-                bookURL: bookURL,
+                bookURL: "https://fanqienovel.com/page/\(bookID)",
                 origin: virtualSourceURL,
                 originName: virtualSourceName,
                 type: 0,
-                name: rawName,
+                name: cleanedTitle,
                 author: author
             )
-            book.coverURL = coverURL.hasPrefix("http") ? coverURL : nil
+            book.coverURL = cover.hasPrefix("http") ? cover : nil
             book.intro = intro.isEmpty ? nil : intro
-            book.wordCount = wordCount.isEmpty ? nil : wordCount
+            book.wordCount = wordNumber
             book.kind = kindParts.isEmpty ? kindTitle : kindParts.joined(separator: ",")
             book.originOrder = Int.max - 1
-            books.append(book)
+
+            if let createYear {
+                if createYear >= minCreateYear {
+                    recent.append(book)
+                } else if !onlyCompleted && createYear >= minCreateYear - 1 {
+                    fallbackRecent.append(book)
+                }
+            } else if !onlyCompleted {
+                fallbackRecent.append(book)
+            }
         }
-        return books
+
+        return PartitionedFanqie(recent: recent, fallbackRecent: fallbackRecent)
+    }
+}
+
+public struct POGBRankingProvider: Sendable {
+    private static let queries = ["GB", "女攻", "第四爱", "女A男O"]
+    private static let preferredSourceTokens = [
+        "新御书屋", "御书屋", "御宅屋", "桃色", "powen", "龙腾",
+        "文学阅读", "旧钢笔", "玩文学", "爱因贝", "零点看书", "森林文学", "顶点小说17", "biquge365"
+    ]
+
+    private let searchService: BookSearchService
+
+    public init(searchService: BookSearchService = .init()) {
+        self.searchService = searchService
+    }
+
+    public static func selectSources(from sources: [BookSource], limit: Int = 14) -> [BookSource] {
+        let searchable = sources.filter {
+            $0.enabled
+                && $0.bookSourceType == 0
+                && $0.bookSourceUrl != LocalBookstoreCatalog.sourceURL
+                && ($0.searchUrl?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+                && ($0.ruleToc?.chapterList?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+        }
+        func priorityRank(_ source: BookSource) -> Int {
+            let blob = "\(source.bookSourceName) \(source.bookSourceUrl)".lowercased()
+            for (idx, token) in preferredSourceTokens.enumerated() {
+                if blob.contains(token.lowercased()) {
+                    return idx
+                }
+            }
+            return preferredSourceTokens.count + 1
+        }
+        let sorted = searchable.sorted { lhs, rhs in
+            let lr = priorityRank(lhs)
+            let rr = priorityRank(rhs)
+            if lr != rr { return lr < rr }
+            if lhs.customOrder != rhs.customOrder { return lhs.customOrder < rhs.customOrder }
+            return lhs.bookSourceName.localizedStandardCompare(rhs.bookSourceName) == .orderedAscending
+        }
+        return Array(sorted.prefix(max(limit, 1)))
+    }
+
+    public func fetch(
+        sources: [BookSource],
+        page: Int = 1,
+        onProgress: (@Sendable (Int, Int, Int) -> Void)? = nil
+    ) async -> [(entry: RecommendationSourceEntry, books: [SearchBook])] {
+        let targetPage = max(page, 1)
+        let selected = Self.selectSources(from: sources, limit: 14)
+        guard !selected.isEmpty else { return [] }
+        let activeQueries = targetPage == 1 ? Self.queries : ["GB", "女攻"]
+        let totalTasks = selected.count * activeQueries.count
+
+        var booksBySourceID: [String: [SearchBook]] = [:]
+        var seenURLsBySource: [String: Set<String>] = [:]
+        var completed = 0
+        var succeeded = 0
+
+        await withTaskGroup(of: [(String, [SearchBook])].self) { group in
+            for query in activeQueries {
+                let svc = searchService
+                group.addTask {
+                    var results: [(String, [SearchBook])] = []
+                    for await outcome in svc.searchOutcomes(
+                        keyword: query,
+                        page: targetPage,
+                        sources: selected,
+                        maximumConcurrentSources: min(8, selected.count),
+                        perSourceTimeout: 8.5
+                    ) {
+                        let gbOnly = outcome.books.filter {
+                            RecommendationContentGuard.isStrictGBContent(
+                                name: $0.name,
+                                kind: $0.kind,
+                                intro: $0.intro
+                            )
+                        }
+                        results.append((outcome.sourceID, gbOnly))
+                    }
+                    return results
+                }
+            }
+            for await queryBatch in group {
+                for (sourceID, books) in queryBatch {
+                    completed += 1
+                    if !books.isEmpty {
+                        succeeded += 1
+                        var existing = booksBySourceID[sourceID] ?? []
+                        var seen = seenURLsBySource[sourceID] ?? []
+                        for book in books where seen.insert(book.bookURL).inserted {
+                            existing.append(book)
+                        }
+                        booksBySourceID[sourceID] = existing
+                        seenURLsBySource[sourceID] = seen
+                    }
+                    onProgress?(completed, totalTasks, succeeded)
+                }
+            }
+        }
+
+        var collected: [(entry: RecommendationSourceEntry, books: [SearchBook])] = []
+        for source in selected {
+            guard let books = booksBySourceID[source.id], !books.isEmpty else { continue }
+            let entry = RecommendationSourceEntry(
+                source: source,
+                kind: ExploreKind(title: "PO·GB专榜", url: source.bookSourceUrl),
+                specificity: 3
+            )
+            collected.append((entry, books))
+        }
+        return collected
     }
 }
 
 public struct OfficialRankingSuite: Sendable {
     public let qidian: QidianRankingProvider?
     public let qqReading: QQReadingRankingProvider?
-    public let weRead: WeReadRankingProvider?
-    public let qimao: QimaoRankingProvider?
+    public let fanqie: FanqieRankingProvider?
     public let jinjiang: JinjiangRankingProvider?
+    public let weRead: WeReadRankingProvider?
+    public let poGB: POGBRankingProvider?
 
     public init(
         qidian: QidianRankingProvider? = nil,
         qqReading: QQReadingRankingProvider? = nil,
+        fanqie: FanqieRankingProvider? = nil,
+        jinjiang: JinjiangRankingProvider? = nil,
         weRead: WeReadRankingProvider? = nil,
-        qimao: QimaoRankingProvider? = nil,
-        jinjiang: JinjiangRankingProvider? = nil
+        poGB: POGBRankingProvider? = nil
     ) {
         self.qidian = qidian
         self.qqReading = qqReading
-        self.weRead = weRead
-        self.qimao = qimao
+        self.fanqie = fanqie
         self.jinjiang = jinjiang
+        self.weRead = weRead
+        self.poGB = poGB
     }
 
     public static func live(
@@ -2884,9 +2943,10 @@ public struct OfficialRankingSuite: Sendable {
         OfficialRankingSuite(
             qidian: QidianRankingProvider(transport: transport, timeout: timeout),
             qqReading: QQReadingRankingProvider(transport: transport, timeout: timeout),
+            fanqie: FanqieRankingProvider(transport: transport, timeout: timeout),
+            jinjiang: JinjiangRankingProvider(transport: transport, timeout: timeout),
             weRead: WeReadRankingProvider(transport: transport, timeout: timeout),
-            qimao: QimaoRankingProvider(transport: transport, timeout: timeout),
-            jinjiang: JinjiangRankingProvider(transport: transport, timeout: timeout)
+            poGB: POGBRankingProvider(searchService: BookSearchService(transport: transport))
         )
     }
 
@@ -2894,9 +2954,9 @@ public struct OfficialRankingSuite: Sendable {
         var list: [OfficialRankingPlatform] = []
         if qidian != nil, QidianRankingProvider.supports(category) { list.append(.qidian) }
         if qqReading != nil, QQReadingRankingProvider.supports(category) { list.append(.qqReading) }
-        if weRead != nil, WeReadRankingProvider.supports(category) { list.append(.weRead) }
-        if qimao != nil, QimaoRankingProvider.supports(category) { list.append(.qimao) }
+        if fanqie != nil, FanqieRankingProvider.supports(category) { list.append(.fanqie) }
         if jinjiang != nil, JinjiangRankingProvider.supports(category) { list.append(.jinjiang) }
+        if weRead != nil, WeReadRankingProvider.supports(category) { list.append(.weRead) }
         return list
     }
 
@@ -2906,12 +2966,12 @@ public struct OfficialRankingSuite: Sendable {
             return await qidian?.fetch(category: category, page: page) ?? []
         case .qqReading:
             return await qqReading?.fetch(category: category, page: page) ?? []
-        case .weRead:
-            return await weRead?.fetch(category: category, page: page) ?? []
-        case .qimao:
-            return await qimao?.fetch(category: category, page: page) ?? []
+        case .fanqie:
+            return await fanqie?.fetch(category: category, page: page) ?? []
         case .jinjiang:
             return await jinjiang?.fetch(category: category, page: page) ?? []
+        case .weRead:
+            return await weRead?.fetch(category: category, page: page) ?? []
         }
     }
 }
@@ -2937,9 +2997,10 @@ public struct RecommendationAggregator: Sendable {
                 self.officialRankings = OfficialRankingSuite(
                     qidian: suite.qidian,
                     qqReading: suite.qqReading,
+                    fanqie: suite.fanqie,
+                    jinjiang: jj,
                     weRead: suite.weRead,
-                    qimao: suite.qimao,
-                    jinjiang: jj
+                    poGB: suite.poGB
                 )
             } else {
                 self.officialRankings = suite
@@ -2961,15 +3022,58 @@ public struct RecommendationAggregator: Sendable {
         onProgress: (@Sendable (RecommendationProgress) -> Void)? = nil
     ) async -> RecommendationCategorySnapshot {
         let targetPage = max(page, 1)
-        let allEntries = RecommendationTaxonomy.matchedEntries(for: category, from: sources)
-        let entries: [RecommendationSourceEntry]
-        if targetPage > 1 {
-            let paginated = allEntries.filter(\.supportsPagination)
-            entries = paginated.isEmpty ? allEntries : paginated
-        } else {
-            entries = allEntries
+
+        // Dedicated PO·GB category: search curated PO/yushuwu/high-hit sources strictly for GB-only titles.
+        if category.id == RecommendationCategory.poGB.id, let poGBProvider = officialRankings?.poGB {
+            let collected = await poGBProvider.fetch(sources: sources, page: targetPage) { done, total, ok in
+                onProgress?(RecommendationProgress(
+                    categoryID: category.id,
+                    completedSources: done,
+                    totalSources: max(total, 1),
+                    succeededSources: ok
+                ))
+            }
+            let merged = Self.aggregate(
+                collected: collected,
+                officialRankOffset: (targetPage - 1) * 120,
+                categoryID: category.id
+            )
+            return RecommendationCategorySnapshot(
+                categoryID: category.id,
+                updatedAt: Date(),
+                books: merged,
+                attemptedSourceCount: max(collected.count, 1),
+                succeededSourceCount: collected.count,
+                currentPage: targetPage
+            )
         }
+
         let activePlatforms = officialRankings?.activePlatforms(for: category) ?? []
+        let entries: [RecommendationSourceEntry]
+        if officialRankings != nil {
+            // Official-first architecture:
+            // - Standard categories rely 100% on mainstream official rankings (起点/QQ阅读/番茄/晋江 + 微信读书补充)
+            //   to eliminate genre pollution (e.g. female romance in male urban) and dead pirate explore links.
+            // - Danmei (纯爱耽美) additionally includes up to 18 healthy BL book-source explore lists as a curated supplement.
+            if category.id == RecommendationCategory.danmei.id {
+                let allBL = RecommendationTaxonomy.matchedEntries(for: category, from: sources)
+                    .filter { !RecommendationContentGuard.isAdultSpam(name: $0.kind.title, kind: $0.source.bookSourceGroup, intro: nil, sourceName: $0.source.bookSourceName) }
+                let pageFiltered = targetPage > 1 ? allBL.filter(\.supportsPagination) : allBL
+                entries = Array((pageFiltered.isEmpty ? allBL : pageFiltered).prefix(18))
+            } else {
+                entries = []
+            }
+        } else {
+            // Isolated test/legacy mode without official ranking suite: use matched explore entries directly.
+            let allEntries = RecommendationTaxonomy.matchedEntries(for: category, from: sources)
+            if targetPage > 1 {
+                let paginated = allEntries.filter(\.supportsPagination)
+                entries = paginated.isEmpty ? allEntries : paginated
+            } else {
+                entries = allEntries
+            }
+        }
+
         let total = entries.count + activePlatforms.count
         guard total > 0 else {
             return RecommendationCategorySnapshot(
@@ -3044,7 +3148,11 @@ public struct RecommendationAggregator: Sendable {
             }
         }
 
-        let merged = Self.aggregate(collected: collected, officialRankOffset: (targetPage - 1) * 120)
+        let merged = Self.aggregate(
+            collected: collected,
+            officialRankOffset: (targetPage - 1) * 120,
+            categoryID: category.id
+        )
         return RecommendationCategorySnapshot(
             categoryID: category.id,
             updatedAt: Date(),
@@ -3102,7 +3210,8 @@ public struct RecommendationAggregator: Sendable {
 
     public static func aggregate(
         collected: [(entry: RecommendationSourceEntry, books: [SearchBook])],
-        officialRankOffset: Int = 0
+        officialRankOffset: Int = 0,
+        categoryID: String? = nil
     ) -> [RecommendedBook] {
         struct Bucket {
             var id: String
@@ -3148,6 +3257,23 @@ public struct RecommendationAggregator: Sendable {
                     : book.author
                 let cleanAuthor = cleanDisplayAuthor(rawAuthor)
                 guard !isInvalidRecommendationTitle(cleanName, author: cleanAuthor) else { continue }
+                guard !RecommendationContentGuard.containsBaihe(name: cleanName, kind: book.kind, intro: book.intro) else {
+                    continue
+                }
+                if categoryID == RecommendationCategory.poGB.id {
+                    guard RecommendationContentGuard.isStrictGBContent(name: book.name, kind: book.kind, intro: book.intro) else {
+                        continue
+                    }
+                } else if !isVirtualOfficial {
+                    guard !RecommendationContentGuard.isAdultSpam(
+                        name: book.name,
+                        kind: book.kind,
+                        intro: book.intro,
+                        sourceName: sourceName
+                    ) else {
+                        continue
+                    }
+                }
 
                 let normName = normalizedToken(cleanName)
                 guard !normName.isEmpty else { continue }
@@ -3930,11 +4056,11 @@ public struct RecommendationSourceVerifier: Sendable {
         searchService: BookSearchService = .init(),
         maxConcurrent: Int = 36,
         maxPerHost: Int = 2,
-        maxConcurrentFallbackSearches: Int = 6,
+        maxConcurrentFallbackSearches: Int = 10,
         maxKnownOriginsPerBook: Int = 5,
-        maxFallbackSearchSources: Int = 10,
+        maxFallbackSearchSources: Int = 28,
         probeHardDeadline: TimeInterval = 6.0,
-        fallbackHardDeadline: TimeInterval = 7.0,
+        fallbackHardDeadline: TimeInterval = 14.0,
         cacheTTL: TimeInterval = 72 * 3600,
         fullTOCPreloadCount: Int = 120,
         fastVerifyChapterLimit: Int = 5
@@ -3990,10 +4116,10 @@ public struct RecommendationSourceVerifier: Sendable {
                 .map { ($0.bookSourceUrl, $0) },
             uniquingKeysWith: { first, _ in first }
         )
-        let fastSearchPool = Self.buildFastSearchPool(
+        let searchablePool = Self.buildSearchCandidatePool(
             sources: Array(enabledByURL.values),
             sourceHealth: sourceHealth,
-            limit: maxFallbackSearchSources,
+            limit: max(maxFallbackSearchSources * 2, maxFallbackSearchSources),
             now: now
         )
         let preloadCandidates = candidates.sorted { lhs, rhs in
@@ -4063,11 +4189,12 @@ public struct RecommendationSourceVerifier: Sendable {
                             if Task.isCancelled { return .cancelled }
                             return await verifier.verifySingleBook(
                                 candidate,
+                                categoryID: categoryID,
                                 preloadFullTOC: preloadFullTOC,
                                 enabledByURL: enabledByURL,
                                 resolvedOrigins: resolvedOrigins,
                                 sourceHealth: sourceHealth,
-                                fastSearchPool: fastSearchPool,
+                                searchablePool: searchablePool,
                                 hostLimiter: hostLimiter,
                                 fallbackLimiter: fallbackLimiter,
                                 circuitBreaker: circuitBreaker,
@@ -4145,11 +4272,12 @@ public struct RecommendationSourceVerifier: Sendable {
 
     private func verifySingleBook(
         _ book: RecommendedBook,
+        categoryID: String,
         preloadFullTOC: Bool,
         enabledByURL: [String: BookSource],
         resolvedOrigins: [String: ResolvedBookOrigin],
         sourceHealth: [String: SourceHealthRecord],
-        fastSearchPool: [BookSource],
+        searchablePool: [BookSource],
         hostLimiter: HostConcurrencyLimiter,
         fallbackLimiter: AsyncSlotLimiter,
         circuitBreaker: VerificationCircuitBreaker,
@@ -4266,27 +4394,39 @@ public struct RecommendationSourceVerifier: Sendable {
             }
         }
 
-        // 3. Fast-search fallback pool ONLY for high-value titles (official-ranked or multi-source books).
-        // Single-source unranked books whose sole source failed are discarded immediately to avoid stalling the queue.
+        // 3. Two-tier platform-directed golden search fallback ONLY for high-value titles (official-ranked or multi-source).
+        // Tier 1 searches the 12 highest-affinity fast/all-platform sources first (8.5s per-source timeout to survive ~5.7s
+        // server-side search delays), expanding to Tier 2 (next 16 sources) only when Tier 1 misses.
         let allowFallbackSearch = book.isOfficialRanked || book.recommendCount >= 2
         guard allowFallbackSearch else {
             return Task.isCancelled ? .cancelled : .discarded(book.id, failedURLs, hadTimeout)
         }
 
-        let remainingSearchSources = fastSearchPool.filter {
+        let directedSources = Self.orderSearchSources(
+            for: book,
+            categoryID: categoryID,
+            from: searchablePool,
+            sourceHealth: sourceHealth,
+            now: now
+        ).filter {
             !triedSources.contains($0.bookSourceUrl) && !circuitBreaker.isTripped($0.bookSourceUrl)
         }
-        guard !Task.isCancelled, !remainingSearchSources.isEmpty else {
+        let cappedSources = Array(directedSources.prefix(maxFallbackSearchSources))
+        guard !Task.isCancelled, !cappedSources.isEmpty else {
             return Task.isCancelled ? .cancelled : .discarded(book.id, failedURLs, hadTimeout)
         }
 
-        let fallbackResult: VerifiedRecommendationBook?
+        let tier1Size = min(12, cappedSources.count)
+        let tier1Sources = Array(cappedSources.prefix(tier1Size))
+        let tier2Sources = Array(cappedSources.dropFirst(tier1Size))
+
+        let tier1Result: VerifiedRecommendationBook?
         do {
-            fallbackResult = try await fallbackLimiter.withPermit {
+            tier1Result = try await fallbackLimiter.withPermit {
                 await searchFallbackWithDeadline(
                     book: book,
                     preloadFullTOC: preloadFullTOC,
-                    sources: remainingSearchSources,
+                    sources: tier1Sources,
                     enabledByURL: enabledByURL,
                     hostLimiter: hostLimiter,
                     circuitBreaker: circuitBreaker
@@ -4297,8 +4437,30 @@ public struct RecommendationSourceVerifier: Sendable {
         }
 
         if Task.isCancelled { return .cancelled }
-        if let verified = fallbackResult {
+        if let verified = tier1Result {
             return .verified(verified)
+        }
+
+        if !tier2Sources.isEmpty {
+            let tier2Result: VerifiedRecommendationBook?
+            do {
+                tier2Result = try await fallbackLimiter.withPermit {
+                    await searchFallbackWithDeadline(
+                        book: book,
+                        preloadFullTOC: preloadFullTOC,
+                        sources: tier2Sources,
+                        enabledByURL: enabledByURL,
+                        hostLimiter: hostLimiter,
+                        circuitBreaker: circuitBreaker
+                    )
+                }
+            } catch {
+                return .cancelled
+            }
+            if Task.isCancelled { return .cancelled }
+            if let verified = tier2Result {
+                return .verified(verified)
+            }
         }
         return .discarded(book.id, failedURLs, hadTimeout)
     }
@@ -4389,7 +4551,8 @@ public struct RecommendationSourceVerifier: Sendable {
             keyword: query,
             page: 1,
             sources: sources,
-            maximumConcurrentSources: min(10, sources.count)
+            maximumConcurrentSources: min(12, sources.count),
+            perSourceTimeout: min(max(fallbackHardDeadline - 3.5, 4.0), 8.5)
         )
 
         var triedBookKeys = Set<String>()
@@ -4399,14 +4562,24 @@ public struct RecommendationSourceVerifier: Sendable {
                 if Task.isCancelled { return nil }
                 let candClean = BookSourceSwitchService.cleanBookTitle(candidate.name)
                 let candName = RecommendationAggregator.normalizedBookToken(candClean)
-                guard candName == targetName else { continue }
                 let candAuthor = RecommendationAggregator.normalizedBookToken(
                     RecommendationAggregator.cleanedAuthor(candidate.author)
                 )
+                let exactTitleMatch = candName == targetName
+                let authorMatches: Bool
                 if !targetAuthor.isEmpty && !candAuthor.isEmpty {
-                    let authorMatches = candAuthor == targetAuthor
+                    authorMatches = candAuthor == targetAuthor
                         || candAuthor.contains(targetAuthor)
                         || targetAuthor.contains(candAuthor)
+                } else {
+                    authorMatches = false
+                }
+                let prefixTitleMatch = !exactTitleMatch
+                    && authorMatches
+                    && min(candName.count, targetName.count) >= 4
+                    && (candName.hasPrefix(targetName) || targetName.hasPrefix(candName))
+                guard exactTitleMatch || prefixTitleMatch else { continue }
+                if !targetAuthor.isEmpty && !candAuthor.isEmpty {
                     guard authorMatches else { continue }
                 }
 
@@ -4532,7 +4705,7 @@ public struct RecommendationSourceVerifier: Sendable {
         return combined
     }
 
-    private static func buildFastSearchPool(
+    private static func buildSearchCandidatePool(
         sources: [BookSource],
         sourceHealth: [String: SourceHealthRecord],
         limit: Int,
@@ -4548,19 +4721,73 @@ public struct RecommendationSourceVerifier: Sendable {
                 && $0.ruleToc?.chapterList?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
         }
         let sorted = searchable.sorted { lhs, rhs in
-            let lPaginated = Self.hasPaginatedTOC(lhs)
-            let rPaginated = Self.hasPaginatedTOC(rhs)
-            if lPaginated != rPaginated { return !lPaginated }
-            let lh = sourceHealth[lhs.bookSourceUrl]?.priorityScore(now: now) ?? 0
-            let rh = sourceHealth[rhs.bookSourceUrl]?.priorityScore(now: now) ?? 0
-            if lh != rh { return lh > rh }
             let lc = isComplex(lhs)
             let rc = isComplex(rhs)
             if lc != rc { return !lc }
+            let lh = sourceHealth[lhs.bookSourceUrl]?.priorityScore(now: now) ?? 0
+            let rh = sourceHealth[rhs.bookSourceUrl]?.priorityScore(now: now) ?? 0
+            if lh != rh { return lh > rh }
             if lhs.customOrder != rhs.customOrder { return lhs.customOrder < rhs.customOrder }
+            let lPaginated = Self.hasPaginatedTOC(lhs)
+            let rPaginated = Self.hasPaginatedTOC(rhs)
+            if lPaginated != rPaginated { return !lPaginated }
             return lhs.bookSourceName.localizedStandardCompare(rhs.bookSourceName) == .orderedAscending
         }
         return Array(sorted.prefix(limit))
+    }
+
+    private static func orderSearchSources(
+        for book: RecommendedBook,
+        categoryID: String,
+        from pool: [BookSource],
+        sourceHealth: [String: SourceHealthRecord],
+        now: Date
+    ) -> [BookSource] {
+        let isFanqie = book.rankedPlatforms.contains(.fanqie)
+        let isJinjiangOrFemale = book.rankedPlatforms.contains(.jinjiang)
+            || categoryID == RecommendationCategory.danmei.id
+            || categoryID == RecommendationCategory.ancientRomance.id
+            || categoryID == RecommendationCategory.modernRomance.id
+            || categoryID == RecommendationCategory.youthRomance.id
+        let isPOGB = categoryID == RecommendationCategory.poGB.id
+
+        func affinityBoost(_ source: BookSource) -> Int {
+            let blob = "\(source.bookSourceName) \(source.bookSourceUrl) \(source.searchUrl ?? "")".lowercased()
+            var score = 0
+            if isFanqie {
+                if blob.contains("snssdk") || blob.contains("木里") || blob.contains("pyfq") { score += 120 }
+                if blob.contains("23.225.143.232") || blob.contains("23.224.242.55") || blob.contains("零点看书") || blob.contains("森林文学") { score += 70 }
+                if blob.contains("xiifan") || blob.contains("ingml") || blob.contains("dingdian888") || blob.contains("biquge365") { score += 45 }
+            } else if isPOGB {
+                if blob.contains("新御书屋") || blob.contains("御书屋") || blob.contains("303wx") || blob.contains("文学阅读") { score += 100 }
+                if blob.contains("baowx") || blob.contains("aiyinbei") || blob.contains("longteng") || blob.contains("零点看书") { score += 60 }
+            } else if isJinjiangOrFemale {
+                if blob.contains("303wx") || blob.contains("文学阅读") || blob.contains("jiugangbi") || blob.contains("旧钢笔") { score += 110 }
+                if blob.contains("baowx") || blob.contains("玩文学") || blob.contains("aiyinbei") || blob.contains("爱因贝") { score += 95 }
+                if blob.contains("dingdian888") || blob.contains("biquge365") || blob.contains("biquge345") || blob.contains("qbxs") { score += 75 }
+                if blob.contains("零点看书") || blob.contains("森林文学") || blob.contains("新御书屋") || blob.contains("言情") { score += 50 }
+            } else {
+                // Qidian / QQReading / WeRead general & male hits
+                if blob.contains("23.225.143.232") || blob.contains("23.224.242.55") || blob.contains("零点看书") || blob.contains("森林文学") { score += 90 }
+                if blob.contains("xiifan") || blob.contains("ingml") || blob.contains("木里") { score += 70 }
+                if blob.contains("dingdian888") || blob.contains("biquge365") || blob.contains("qbxs") || blob.contains("iinbqg") || blob.contains("biquge345") || blob.contains("qbiqus") { score += 55 }
+            }
+            if !Self.hasPaginatedTOC(source) { score += 12 }
+            return score
+        }
+
+        return pool.sorted { lhs, rhs in
+            let lh = sourceHealth[lhs.bookSourceUrl]?.priorityScore(now: now) ?? 0
+            let rh = sourceHealth[rhs.bookSourceUrl]?.priorityScore(now: now) ?? 0
+            // Strongly demote sources with negative health score below healthy ones.
+            if (lh < 0) != (rh < 0) { return lh >= 0 }
+            let la = affinityBoost(lhs)
+            let ra = affinityBoost(rhs)
+            if la != ra { return la > ra }
+            if lh != rh { return lh > rh }
+            if lhs.customOrder != rhs.customOrder { return lhs.customOrder < rhs.customOrder }
+            return lhs.bookSourceName.localizedStandardCompare(rhs.bookSourceName) == .orderedAscending
+        }
     }
 
     private static func promotingOrigin(_ origin: RecommendationOrigin, sourceOrder: Int? = nil, on book: RecommendedBook) -> RecommendedBook {

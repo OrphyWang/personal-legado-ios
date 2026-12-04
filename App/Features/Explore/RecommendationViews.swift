@@ -329,10 +329,14 @@ private struct RecommendationCategoryCard: View {
                         .foregroundStyle(ReadingTheme.ink)
                         .lineLimit(1)
                     let badgeSummary = OfficialRankingPlatform.cardBadgeSummary(for: category)
-                    let countSubtitle: String = if !hasSourceCountsReady && availableSourceCount == 0 {
-                        badgeSummary ?? "多源聚合"
+                    let countSubtitle: String = if category.id == RecommendationCategory.poGB.id {
+                        availableSourceCount > 0 ? "PO/GB专榜 · \(availableSourceCount) 源" : "PO/GB专榜"
                     } else if let badgeSummary {
-                        "\(availableSourceCount) 源 · \(badgeSummary)"
+                        category.id == RecommendationCategory.danmei.id
+                            ? "\(badgeSummary) · 含BL补充"
+                            : "\(badgeSummary) · 实时新榜"
+                    } else if !hasSourceCountsReady && availableSourceCount == 0 {
+                        "多源聚合"
                     } else {
                         "\(availableSourceCount) 源支持"
                     }
@@ -430,8 +434,11 @@ struct RecommendationCategoryDetailView: View {
         recommendations.sourceCount(for: category, in: sourceLibrary.sources)
     }
 
-    private var paginatedSourcesCount: Int {
-        recommendations.paginatedSourceCount(for: category, in: sourceLibrary.sources)
+    private var canUpdateCategory: Bool {
+        if category.id == RecommendationCategory.poGB.id {
+            return availableSourcesCount > 0
+        }
+        return !OfficialRankingPlatform.supportedPlatforms(for: category).isEmpty || availableSourcesCount > 0
     }
 
     private var feedSignature: FeedInputSignature {
@@ -660,7 +667,7 @@ struct RecommendationCategoryDetailView: View {
                                 .font(.subheadline.weight(.medium))
                         }
                     }
-                    .disabled(availableSourcesCount == 0 || recommendations.isUpdating)
+                    .disabled(!canUpdateCategory || recommendations.isUpdating)
                     .accessibilityLabel("更新\(category.title)")
                     .accessibilityIdentifier("recommend.updateCategory")
 
@@ -675,7 +682,7 @@ struct RecommendationCategoryDetailView: View {
                                     systemImage: "arrow.down.circle"
                                 )
                             }
-                            .disabled(availableSourcesCount == 0 || recommendations.isUpdating)
+                            .disabled(!canUpdateCategory || recommendations.isUpdating)
                         }
 
                         Button {
@@ -687,7 +694,7 @@ struct RecommendationCategoryDetailView: View {
                                 systemImage: "arrow.clockwise"
                             )
                         }
-                        .disabled(availableSourcesCount == 0 || recommendations.isUpdating)
+                        .disabled(!canUpdateCategory || recommendations.isUpdating)
 
                         if !result.items.isEmpty {
                             Divider()
@@ -779,7 +786,7 @@ struct RecommendationCategoryDetailView: View {
                         .background(ReadingTheme.accentFill, in: Capsule())
                     }
                     .buttonStyle(.plain)
-                    .disabled(availableSourcesCount == 0 || recommendations.isUpdating)
+                    .disabled(!canUpdateCategory || recommendations.isUpdating)
                     .fixedSize(horizontal: true, vertical: false)
                     .accessibilityIdentifier("recommend.digNextPage")
                 }
@@ -788,9 +795,16 @@ struct RecommendationCategoryDetailView: View {
                     Text("尚未拉取「\(category.title)」推荐")
                         .font(.caption.weight(.medium))
                         .foregroundStyle(ReadingTheme.ink.opacity(0.75))
-                    Text("当前共有 \(availableSourcesCount) 个书源支持本分类（其中 \(paginatedSourcesCount) 源支持深度翻页）")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
+                    if category.id == RecommendationCategory.poGB.id {
+                        Text("从 PO/御书屋等 \(availableSourcesCount) 个精选书源严格筛选 GB / 女攻 / 第四爱作品")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        let summary = OfficialRankingPlatform.cardBadgeSummary(for: category) ?? "主流官方榜单"
+                        Text("实时拉取 \(summary) 近半年~一年新榜，并从 \(sourceLibrary.sources.count) 个优选免费源匹配可读目录")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
                 }
                 Spacer()
             }
@@ -1163,9 +1177,9 @@ struct RecommendationCategoryDetailView: View {
         switch platform {
         case .qidian: return .red
         case .qqReading: return .blue
-        case .weRead: return .teal
-        case .qimao: return .orange
+        case .fanqie: return .orange
         case .jinjiang: return .pink
+        case .weRead: return .teal
         }
     }
 
@@ -1173,9 +1187,9 @@ struct RecommendationCategoryDetailView: View {
         switch platform {
         case .qidian: return "flame.fill"
         case .qqReading: return "book.fill"
-        case .weRead: return "sparkles"
-        case .qimao: return "star.fill"
+        case .fanqie: return "flame.circle.fill"
         case .jinjiang: return "crown.fill"
+        case .weRead: return "sparkles"
         }
     }
 
@@ -1223,7 +1237,7 @@ struct RecommendationCategoryDetailView: View {
                         .background(ReadingTheme.accentFill, in: Capsule())
                 }
                 .buttonStyle(.plain)
-                .disabled(availableSourcesCount == 0 || recommendations.isUpdating)
+                .disabled(!canUpdateCategory || recommendations.isUpdating)
             }
         }
         .padding(.vertical, 28)
@@ -1290,7 +1304,9 @@ struct RecommendationCategoryDetailView: View {
                 .padding(.top, 36)
             Text("暂无「\(category.title)」缓存推荐")
                 .font(.headline)
-            Text("本页不会自动联网刷新。点击下方按钮，将并发拉取 \(availableSourcesCount) 个支持本分类的书源并自动聚合去重。")
+            Text(category.id == RecommendationCategory.poGB.id
+                 ? "本页不会自动联网刷新。点击下方按钮，将从 PO/御书屋等精选书源检索并严格过滤仅保留 GB / 女攻 / 第四爱可读书籍。"
+                 : "本页不会自动联网刷新。点击下方按钮，将直接拉取 \(OfficialRankingPlatform.cardBadgeSummary(for: category) ?? "主流官方榜单") 近半年~一年新热书单并自动匹配最快可读源。")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -1309,7 +1325,7 @@ struct RecommendationCategoryDetailView: View {
                 .background(ReadingTheme.accentFill, in: Capsule())
             }
             .buttonStyle(.plain)
-            .disabled(availableSourcesCount == 0 || recommendations.isUpdating)
+            .disabled(!canUpdateCategory || recommendations.isUpdating)
             .accessibilityIdentifier("recommend.updateCategoryCTA")
             .padding(.top, 6)
         }
@@ -1328,9 +1344,9 @@ private struct RecommendationBookRow: View, Equatable {
         switch platform {
         case .qidian: return .red
         case .qqReading: return .blue
-        case .weRead: return .teal
-        case .qimao: return .orange
+        case .fanqie: return .orange
         case .jinjiang: return .pink
+        case .weRead: return .teal
         }
     }
 

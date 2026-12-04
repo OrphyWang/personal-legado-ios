@@ -177,7 +177,8 @@ public struct BookSearchService: Sendable {
         sources: [BookSource],
         maximumConcurrentSources: Int = ApplicationSettingsStore.shared.settings.concurrentSources,
         includeDisabled: Bool = false,
-        preferredSourceIDs: Set<String> = []
+        preferredSourceIDs: Set<String> = [],
+        perSourceTimeout overrideTimeout: TimeInterval? = nil
     ) -> AsyncStream<SourceSearchOutcome> {
         var seen = Set<String>()
         let enabled = sources.filter { (includeDisabled || $0.enabled) && $0.searchUrl?.isEmpty == false && seen.insert($0.id).inserted }
@@ -192,9 +193,16 @@ public struct BookSearchService: Sendable {
                 await withTaskGroup(of: SourceSearchOutcome.self) { group in
                     var complexRunning = 0
                     let complexLimit = min(concurrency, concurrency > 16 ? 12 : 4)
-                    let perSourceTimeout: TimeInterval = enabled.count > 10 ? 5 : (enabled.count > 1 ? 8 : 30)
+                    let perSourceTimeout: TimeInterval = overrideTimeout ?? (enabled.count > 10 ? 5 : (enabled.count > 1 ? 8 : 30))
                     let configuredTimeout = ApplicationSettingsStore.shared.settings.timeoutSeconds
-                    let hardDeadline: TimeInterval? = enabled.count > 10 && configuredTimeout == 0 ? perSourceTimeout + 2.0 : nil
+                    let hardDeadline: TimeInterval?
+                    if let overrideTimeout {
+                        hardDeadline = overrideTimeout + 1.5
+                    } else if enabled.count > 10 && configuredTimeout == 0 {
+                        hardDeadline = perSourceTimeout + 2.0
+                    } else {
+                        hardDeadline = nil
+                    }
                     func isComplex(_ source: BookSource) -> Bool {
                         let template = (source.searchUrl ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
                         return template.hasPrefix("@js:") || template.hasPrefix("<js>") || template.contains("webview") || template.contains("webjs")

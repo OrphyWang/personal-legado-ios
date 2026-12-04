@@ -227,12 +227,22 @@ final class RecommendationViewModel: ObservableObject {
     /// Pure O(1) lookup safe to call inside SwiftUI `body`; triggers off-main-thread refresh if stale.
     func sourceCount(for category: RecommendationCategory, in sources: [BookSource]) -> Int {
         scheduleSourceCountRefreshIfNeeded(for: sources)
-        return cachedSourceCounts[category.id] ?? 0
+        if category.id == RecommendationCategory.poGB.id {
+            return POGBRankingProvider.selectSources(from: sources, limit: 14).count
+        }
+        let exploreCount = cachedSourceCounts[category.id] ?? 0
+        if exploreCount > 0 {
+            return exploreCount
+        }
+        return sources.isEmpty ? 0 : OfficialRankingPlatform.supportedPlatforms(for: category).count
     }
 
     /// Pure O(1) lookup safe to call inside SwiftUI `body`; triggers off-main-thread refresh if stale.
     func paginatedSourceCount(for category: RecommendationCategory, in sources: [BookSource]) -> Int {
         scheduleSourceCountRefreshIfNeeded(for: sources)
+        if category.id == RecommendationCategory.poGB.id {
+            return POGBRankingProvider.selectSources(from: sources, limit: 14).count
+        }
         return cachedPaginatedSourceCounts[category.id] ?? 0
     }
 
@@ -282,9 +292,11 @@ final class RecommendationViewModel: ObservableObject {
 
             if let saved = summary.savedSnapshot, !saved.books.isEmpty {
                 if summary.discardedCount > 0 {
-                    self.noticeMessage = "「\(category.title)」更新完成：确认 \(saved.books.count) 本可读，舍弃 \(summary.discardedCount) 本无源"
+                    let totalChecked = saved.books.count + summary.discardedCount
+                    let rate = totalChecked > 0 ? Int((Double(saved.books.count) * 100.0 / Double(totalChecked)).rounded()) : 100
+                    self.noticeMessage = "「\(category.title)」更新完成：确认 \(saved.books.count) 本可读（可读率 \(rate)%），已跳过 \(summary.discardedCount) 本暂无免费源"
                 } else {
-                    self.noticeMessage = "「\(category.title)」更新完成：确认 \(saved.books.count) 本全部有可用目录"
+                    self.noticeMessage = "「\(category.title)」更新完成：确认 \(saved.books.count) 本全部有可用目录（可读率 100%）"
                 }
             } else if summary.rawCandidateCount > 0 {
                 self.errorMessage = "「\(category.title)」拉取到的 \(summary.rawCandidateCount) 本候选均未检出有效目录，已保留上次内容"
