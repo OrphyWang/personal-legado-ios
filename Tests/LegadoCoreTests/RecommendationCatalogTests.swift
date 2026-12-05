@@ -1267,6 +1267,117 @@ struct RecommendationCatalogTests {
         ])
         #expect(merged.map(\.name) == ["第一名", "第二名", "第四名", "第三名"])
     }
+
+    @Test func qidianAndQQReadingFullMonthly100JSONProvidersAndPriorityOrdering() async throws {
+        // 1. Qidian CSRF warmup -> ReadIndex (high-priority pinned) + Hotsales + Monthly Ticket pages 1..5 (#1..#100)
+        let qdTransport = Build48OfficialRankTransport()
+        let qidian = QidianRankingProvider(transport: qdTransport, timeout: 5.0)
+        let urbanBooks = await qidian.fetch(category: .urban, page: 1, now: Date(timeIntervalSince1970: 1_796_432_400))
+        // Must pin ReadIndex high-priority book first, include #91..#100 from page 5, and deduplicate overlaps cleanly.
+        #expect(urbanBooks.first?.name == "请勿高考时渡劫")
+        #expect(urbanBooks.first?.kind?.contains("高热精选") == true)
+        #expect(urbanBooks.contains { $0.name == "杏林警途" && $0.author == "奉义天涯" })
+        #expect(urbanBooks.contains { $0.name == "重生鉴宝：我真没想当专家" })
+        #expect(await qdTransport.qidianMonthlyPagesRequested().isSuperset(of: [1, 2, 3, 4, 5]))
+
+        // 2. QQReading ubook.reader.qq.com JSON API -> exact per-category monthly ticket Top 100 (pages 1..5) + Baihe guard
+        let qq = QQReadingRankingProvider(transport: qdTransport, timeout: 5.0)
+        let qqUrban = await qq.fetch(category: .urban, page: 1)
+        #expect(qqUrban.first?.name == "1984：从川菜馆开始")
+        #expect(qqUrban.first?.author == "轻语江湖")
+        #expect(qqUrban.first?.wordCount == "556万字")
+        #expect(qqUrban.contains { $0.name == "修真聊天群（聊天群的日常生活）" })
+        #expect(!qqUrban.contains { $0.name.contains("百合") })
+        #expect(await qdTransport.qqUrbanPagesRequested().isSuperset(of: [1, 2, 3, 4, 5]))
+    }
+
+    @Test func verifierRescuesParentheticalSubtitlesAuthorTyposAndHighCustomOrderFastSources() async throws {
+        // Verify fallbackShortQuery helper covers parentheticals and colon/comma subtitles cleanly.
+        #expect(RecommendationSourceVerifier.fallbackShortQuery(for: "修真聊天群（聊天群的日常生活）") == "修真聊天群")
+        #expect(RecommendationSourceVerifier.fallbackShortQuery(for: "1984：从川菜馆开始") == "从川菜馆开始")
+        #expect(RecommendationSourceVerifier.fallbackShortQuery(for: "东南亚教父，从金山角收债开始") == "从金山角收债开始")
+
+        let transport = Build48VerifierRescueTransport()
+        let verifier = RecommendationSourceVerifier(
+            bookService: NetworkBookService(transport: transport, networkPolicy: .init(), timeoutCap: 4.0),
+            searchService: BookSearchService(transport: transport, networkPolicy: .init()),
+            maxConcurrent: 4,
+            maxConcurrentFallbackSearches: 4,
+            maxFallbackSearchSources: 20,
+            probeHardDeadline: 4.0,
+            fallbackHardDeadline: 6.0,
+            cacheTTL: 0
+        )
+
+        // Create 60 dummy low-priority sources (customOrder 1..60) + login-gated 木里书屋 (order 2)
+        // + ultra-fast golden source 零点看书1 at high customOrder = 271 (would have been truncated by old limit=56!).
+        var sources: [BookSource] = []
+        for idx in 1...60 {
+            var dummy = BookSource(bookSourceUrl: "https://dummy\(idx).example", bookSourceName: "普通源\(idx)")
+            dummy.enabled = true
+            dummy.customOrder = idx
+            dummy.searchUrl = "/s?q={{key}}"
+            dummy.ruleSearch = .init(bookList: "$.results", name: "$.name", author: "$.author", bookUrl: "$.url")
+            dummy.ruleBookInfo = .init(name: "$.name", author: "$.author")
+            dummy.ruleToc = .init(chapterList: "$.chapters", chapterName: "$.title", chapterUrl: "$.url")
+            sources.append(dummy)
+        }
+        var muli = BookSource(bookSourceUrl: "https://mulides-pyfq.ms.show/", bookSourceName: "木里书屋")
+        muli.enabled = true
+        muli.customOrder = 2
+        muli.searchUrl = "/s?q={{key}}"
+        muli.ruleSearch = .init(bookList: "$.results", name: "$.name", author: "$.author", bookUrl: "$.url")
+        muli.ruleBookInfo = .init(name: "$.name", author: "$.author")
+        muli.ruleToc = .init(chapterList: "$.chapters", chapterName: "$.title", chapterUrl: "$.url")
+        sources.append(muli)
+
+        var lingdian = BookSource(bookSourceUrl: "http://23.225.143.232", bookSourceName: "零点看书1")
+        lingdian.enabled = true
+        lingdian.customOrder = 271
+        lingdian.searchUrl = "/ar.php?keyWord={{key}}"
+        lingdian.ruleSearch = .init(bookList: "$.results", name: "$.name", author: "$.author", bookUrl: "$.url")
+        lingdian.ruleBookInfo = .init(name: "$.name", author: "$.author")
+        lingdian.ruleToc = .init(chapterList: "$.chapters", chapterName: "$.title", chapterUrl: "$.url")
+        sources.append(lingdian)
+
+        let qqOrigin = RecommendationOrigin(sourceURL: OfficialRankingPlatform.qqReading.virtualSourceURL, sourceName: "QQ阅读", bookURL: "https://book.qq.com/book-detail/1", kindTitle: "QQ阅读都市月票")
+        let qdOrigin = RecommendationOrigin(sourceURL: OfficialRankingPlatform.qidian.virtualSourceURL, sourceName: "起点中文网", bookURL: "https://m.qidian.com/book/100/", kindTitle: "起点都市")
+
+        let b1 = RecommendedBook(
+            id: RecommendationAggregator.canonicalBookKey(name: "修真聊天群（聊天群的日常生活）", author: "圣骑士的传说"),
+            name: "修真聊天群（聊天群的日常生活）",
+            author: "圣骑士的传说",
+            rankedPlatforms: [.qqReading],
+            officialRanks: [.qqReading: 3],
+            primaryOrigin: qqOrigin,
+            candidateOrigins: [qqOrigin]
+        )
+        let b2 = RecommendedBook(
+            id: RecommendationAggregator.canonicalBookKey(name: "重生鉴宝：我真没想当专家", author: "眀智"),
+            name: "重生鉴宝：我真没想当专家",
+            author: "眀智",
+            rankedPlatforms: [.qidian],
+            officialRanks: [.qidian: 100],
+            primaryOrigin: qdOrigin,
+            candidateOrigins: [qdOrigin]
+        )
+
+        var verified: [VerifiedRecommendationBook] = []
+        for await event in verifier.verifyBooksStream(
+            categoryID: RecommendationCategory.urban.id,
+            candidates: [b1, b2],
+            sources: sources
+        ) {
+            if case .verified(let item) = event {
+                verified.append(item)
+            }
+        }
+
+        // Both books must be rescued by 零点看书1 (customOrder 271), and login-gated 木里书屋 must never be queried.
+        #expect(Set(verified.map(\.recommendedBook.name)) == ["修真聊天群（聊天群的日常生活）", "重生鉴宝：我真没想当专家"])
+        #expect(verified.allSatisfy { $0.source.bookSourceUrl == "http://23.225.143.232" })
+        #expect(await transport.hitLoginGatedMuli() == false)
+    }
 }
 
 private actor PaginatedUpgradeTransport: HTTPTransport {
@@ -1459,6 +1570,106 @@ private actor VerifierTestTransport: HTTPTransport {
             return .init(data: Data(tgcf.utf8), statusCode: 200, headers: [:], finalURL: request.url!)
         }
         throw URLError(.fileDoesNotExist)
+    }
+}
+
+private actor Build48OfficialRankTransport: HTTPTransport {
+    private var qdMonthlyPages: Set<Int> = []
+    private var qqUrbanPages: Set<Int> = []
+
+    func qidianMonthlyPagesRequested() -> Set<Int> { qdMonthlyPages }
+    func qqUrbanPagesRequested() -> Set<Int> { qqUrbanPages }
+
+    func data(for request: URLRequest) async throws -> HTTPResponse {
+        let url = request.url!
+        let str = url.absoluteString
+
+        if str.contains("m.qidian.com/rank/yuepiao/catid4/") {
+            return .init(
+                data: Data("<html><body></body></html>".utf8),
+                statusCode: 200,
+                headers: ["Set-Cookie": "_csrfToken=test-csrf-token-48; Path=/; Domain=.qidian.com"],
+                finalURL: url
+            )
+        }
+        if str.contains("m.qidian.com/webcommon/rank/readIndexlist") {
+            let json = #"{"code":0,"data":{"total":210,"records":[{"bid":"1049898328","bName":"请勿高考时渡劫","bAuth":"最白的乌鸦","cat":"都市","cnt":"69.8万字","rankNum":1,"desc":"高热都市修仙"}]}}"#
+            return .init(data: Data(json.utf8), statusCode: 200, headers: [:], finalURL: url)
+        }
+        if str.contains("m.qidian.com/webcommon/rank/hotsaleslist") {
+            let json = #"{"code":0,"data":{"total":100,"records":[{"bid":"1049898328","bName":"请勿高考时渡劫","bAuth":"最白的乌鸦","cat":"都市","cnt":"69.8万字","rankNum":1}]}}"#
+            return .init(data: Data(json.utf8), statusCode: 200, headers: [:], finalURL: url)
+        }
+        if str.contains("m.qidian.com/webcommon/rank/yuepiaolist") {
+            let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
+            let pageNum = Int(comps?.queryItems?.first(where: { $0.name == "pageNum" })?.value ?? "1") ?? 1
+            let catId = comps?.queryItems?.first(where: { $0.name == "catId" })?.value ?? "4"
+            if catId == "4" { qdMonthlyPages.insert(pageNum) }
+            if catId == "4", pageNum == 5 {
+                let json = #"{"code":0,"data":{"total":100,"records":[{"bid":"1041000091","bName":"杏林警途","bAuth":"奉义天涯","cat":"都市","cnt":"101万字","rankNum":91},{"bid":"1041000100","bName":"重生鉴宝：我真没想当专家","bAuth":"眀智","cat":"都市","cnt":"314万字","rankNum":100}]}}"#
+                return .init(data: Data(json.utf8), statusCode: 200, headers: [:], finalURL: url)
+            }
+            let json = #"{"code":0,"data":{"total":100,"records":[{"bid":"104\#(catId)\#(pageNum)","bName":"都市月票\#(catId)_\#(pageNum)","bAuth":"作者\#(pageNum)","cat":"都市","cnt":"80万字","rankNum":\#((pageNum - 1) * 20 + 1)}]}}"#
+            return .init(data: Data(json.utf8), statusCode: 200, headers: [:], finalURL: url)
+        }
+        if str.contains("ubook.reader.qq.com/api/book/rank") {
+            let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
+            let col = comps?.queryItems?.first(where: { $0.name == "columnId" })?.value ?? ""
+            let pageIdx = Int(comps?.queryItems?.first(where: { $0.name == "pageIndex" })?.value ?? "1") ?? 1
+            if col == "542803" { qqUrbanPages.insert(pageIdx) }
+            if col == "542803", pageIdx == 1 {
+                let json = """
+                {"code":0,"data":{"pages":10,"pageIndex":1,"column":{"books":[
+                  {"id":54818819,"title":"1984：从川菜馆开始","author":"轻语江湖","finished":false,"totalWords":5560000,"categories":[{"id":20000,"name":"小说"},{"id":20019,"name":"都市"}],"intro":"年代美食文"},
+                  {"id":10000003,"title":"修真聊天群（聊天群的日常生活）","author":"圣骑士的传说","finished":true,"totalWords":8480000,"categories":[{"id":20019,"name":"都市"}],"intro":"聊天群"},
+                  {"id":99999999,"title":"测试双女主百合日常","author":"路人","finished":false,"totalWords":100000,"categories":[{"id":20019,"name":"都市"}],"intro":"百合GL"}
+                ]}}}
+                """
+                return .init(data: Data(json.utf8), statusCode: 200, headers: [:], finalURL: url)
+            }
+            let json = #"{"code":0,"data":{"pages":10,"pageIndex":\#(pageIdx),"column":{"books":[{"id":5400\#(col)\#(pageIdx),"title":"QQ月票\#(col)_\#(pageIdx)","author":"QQ作者","finished":false,"totalWords":1200000,"categories":[{"id":20019,"name":"都市"}]}]}}}"#
+            return .init(data: Data(json.utf8), statusCode: 200, headers: [:], finalURL: url)
+        }
+        throw URLError(.fileDoesNotExist)
+    }
+}
+
+private actor Build48VerifierRescueTransport: HTTPTransport {
+    private var calledMuli = false
+
+    func hitLoginGatedMuli() -> Bool { calledMuli }
+
+    func data(for request: URLRequest) async throws -> HTTPResponse {
+        let url = request.url!
+        let str = url.absoluteString
+        let decoded = str.removingPercentEncoding ?? str
+
+        if str.contains("mulides-pyfq.ms.show") {
+            calledMuli = true
+            return .init(data: Data(#"{"results":[]}"#.utf8), statusCode: 200, headers: [:], finalURL: url)
+        }
+        if str.contains("23.225.143.232/ar.php") {
+            // Only match 修真聊天群 when parenthetical subtitle was stripped (Wave 3 short query)!
+            if decoded.contains("keyWord=修真聊天群") && !decoded.contains("聊天群的日常生活") {
+                let json = #"{"results":[{"name":"修真聊天群","author":"圣骑士的传说","url":"http://23.225.143.232/b/xzltq"}]}"#
+                return .init(data: Data(json.utf8), statusCode: 200, headers: [:], finalURL: url)
+            }
+            // Match 重生鉴宝：我真没想当专家 with pirate-site 1-char author typo "明智" instead of "眀智"!
+            if decoded.contains("重生鉴宝：我真没想当专家") {
+                let json = #"{"results":[{"name":"重生鉴宝：我真没想当专家","author":"明智","url":"http://23.225.143.232/b/csjb"}]}"#
+                return .init(data: Data(json.utf8), statusCode: 200, headers: [:], finalURL: url)
+            }
+            return .init(data: Data(#"{"results":[]}"#.utf8), statusCode: 200, headers: [:], finalURL: url)
+        }
+        if str.contains("23.225.143.232/b/xzltq") {
+            let json = #"{"name":"修真聊天群","author":"圣骑士的传说","chapters":[{"title":"第1章","url":"/c/1"},{"title":"第2章","url":"/c/2"}]}"#
+            return .init(data: Data(json.utf8), statusCode: 200, headers: [:], finalURL: url)
+        }
+        if str.contains("23.225.143.232/b/csjb") {
+            let json = #"{"name":"重生鉴宝：我真没想当专家","author":"明智","chapters":[{"title":"第1章","url":"/c/1"},{"title":"第2章","url":"/c/2"}]}"#
+            return .init(data: Data(json.utf8), statusCode: 200, headers: [:], finalURL: url)
+        }
+        return .init(data: Data(#"{"results":[]}"#.utf8), statusCode: 200, headers: [:], finalURL: url)
     }
 }
 

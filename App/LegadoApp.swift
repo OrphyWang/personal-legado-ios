@@ -79,11 +79,14 @@ struct LegadoApp: App {
                     await rssLibrary.load()
                     await ruleSubscriptions.load()
                     if !ProcessInfo.processInfo.arguments.contains("-uiDemo") {
-                        await BundledConfigLoader.importIfNeeded(
+                        let upgradedBundledSources = await BundledConfigLoader.importIfNeeded(
                             sourceLibrary: sourceLibrary,
                             replaceRuleLibrary: replaceRuleLibrary,
                             rssLibrary: rssLibrary
                         )
+                        if upgradedBundledSources {
+                            recommendations.clearStaleSourceHealth()
+                        }
                         await recommendations.prewarmAsync(sources: sourceLibrary.sources)
                         recommendations.resumeIfPausedForBackground(sources: sourceLibrary.sources)
                     }

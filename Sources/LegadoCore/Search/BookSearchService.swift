@@ -178,7 +178,8 @@ public struct BookSearchService: Sendable {
         maximumConcurrentSources: Int = ApplicationSettingsStore.shared.settings.concurrentSources,
         includeDisabled: Bool = false,
         preferredSourceIDs: Set<String> = [],
-        perSourceTimeout overrideTimeout: TimeInterval? = nil
+        perSourceTimeout overrideTimeout: TimeInterval? = nil,
+        respectInputOrder: Bool = false
     ) -> AsyncStream<SourceSearchOutcome> {
         var seen = Set<String>()
         let enabled = sources.filter { (includeDisabled || $0.enabled) && $0.searchUrl?.isEmpty == false && seen.insert($0.id).inserted }
@@ -189,7 +190,7 @@ public struct BookSearchService: Sendable {
 
         return AsyncStream { continuation in
             let task = Task {
-                let ordered = await history.ordered(enabled, preferred: preferredSourceIDs)
+                let ordered = respectInputOrder ? enabled : await history.ordered(enabled, preferred: preferredSourceIDs)
                 await withTaskGroup(of: SourceSearchOutcome.self) { group in
                     var complexRunning = 0
                     let complexLimit = min(concurrency, concurrency > 16 ? 12 : 4)

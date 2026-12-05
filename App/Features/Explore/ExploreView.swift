@@ -89,6 +89,11 @@ struct ExploreView: View {
             .frame(maxWidth: .infinity)
         }
         .accessibilityIdentifier("explore.scroll")
+        .safeAreaInset(edge: .top, spacing: 0) {
+            ReadingTheme.canvas
+                .frame(height: 0)
+                .background(ReadingTheme.canvas.ignoresSafeArea(edges: .top))
+        }
         .background {
             ReadingTheme.canvas.ignoresSafeArea()
                 .overlay(alignment: .top) {

@@ -1692,6 +1692,12 @@ public struct QidianRankingProvider: Sendable {
     public static let virtualSourceURL = OfficialRankingPlatform.qidian.virtualSourceURL
     public static let virtualSourceName = OfficialRankingPlatform.qidian.displayName
 
+    private static let csrfCookieRegex = try! NSRegularExpression(pattern: #"_csrfToken=([^;,\s]+)"#)
+    private static let ssrPageContextRegex = try! NSRegularExpression(
+        pattern: #"<script[^>]+id="vite-plugin-ssr_pageContext"[^>]*>(.*?)</script>"#,
+        options: [.dotMatchesLineSeparators]
+    )
+
     private let transport: any HTTPTransport
     private let timeout: TimeInterval
 
@@ -1711,121 +1717,297 @@ public struct QidianRankingProvider: Sendable {
         OfficialRankingPlatform.qidian.virtualSource()
     }
 
+    public static func coverURL(forBookID bid: String) -> String? {
+        let trimmed = bid.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.allSatisfy(\.isNumber) else { return nil }
+        return "https://bookcover.yuewen.com/qdbimg/349573/\(trimmed)/180"
+    }
+
     public func fetch(category: RecommendationCategory, page: Int = 1, now: Date = Date()) async -> [SearchBook] {
         guard Self.supports(category) else { return [] }
         let targetPage = max(page, 1)
-        let specs = Self.endpointSpecs(for: category, page: targetPage, now: now)
-        guard !specs.isEmpty else { return [] }
+        let catPairs = Self.categoryPairs(for: category)
+        guard let primary = catPairs.first else { return [] }
 
-        var indexedBatches: [(Int, [SearchBook])] = []
-        let maxConcurrent = 6
-        await withTaskGroup(of: (Int, [SearchBook]).self) { group in
-            var nextIndex = 0
-            func enqueue() {
-                guard !Task.isCancelled, nextIndex < specs.count else { return }
-                let specIndex = nextIndex
-                let spec = specs[specIndex]
-                nextIndex += 1
-                group.addTask {
-                    (specIndex, await fetchSpec(spec))
+        // Warm session on mobile SSR page to obtain standard same-origin _csrfToken cookie
+        // (also captures page-1 SSR books as instant fallback if JSON API is unavailable).
+        let warmup = await fetchSessionAndPage1(catID: primary.id, kindTitle: primary.title)
+
+        if let csrf = warmup.csrf, !csrf.isEmpty {
+            let apiSpecs = Self.jsonEndpointSpecs(
+                for: category,
+                catPairs: catPairs,
+                page: targetPage,
+                now: now
+            )
+            if !apiSpecs.isEmpty {
+                var indexedBatches: [(Int, [SearchBook])] = []
+                let maxConcurrent = 6
+                await withTaskGroup(of: (Int, [SearchBook]).self) { group in
+                    var nextIndex = 0
+                    func enqueue() {
+                        guard !Task.isCancelled, nextIndex < apiSpecs.count else { return }
+                        let specIndex = nextIndex
+                        let spec = apiSpecs[specIndex]
+                        nextIndex += 1
+                        group.addTask {
+                            (specIndex, await fetchJSONSpec(spec, csrfToken: csrf))
+                        }
+                    }
+                    for _ in 0..<min(maxConcurrent, apiSpecs.count) {
+                        enqueue()
+                    }
+                    while let item = await group.next() {
+                        indexedBatches.append(item)
+                        enqueue()
+                    }
+                }
+                let merged = OfficialRankingHelpers.mergeOrderedBatches(indexedBatches)
+                if !merged.isEmpty {
+                    return merged
                 }
             }
-            for _ in 0..<min(maxConcurrent, specs.count) {
-                enqueue()
+        }
+
+        // Graceful SSR HTML fallback (for offline fixtures or if CSRF header was absent).
+        let htmlSpecs = Self.fallbackHTMLSpecs(for: category, catPairs: catPairs, page: targetPage, now: now)
+        guard !htmlSpecs.isEmpty else { return targetPage == 1 ? warmup.page1Books : [] }
+        var indexedBatches: [(Int, [SearchBook])] = []
+        if targetPage == 1, !warmup.page1Books.isEmpty {
+            indexedBatches.append((-1, warmup.page1Books))
+        }
+        await withTaskGroup(of: (Int, [SearchBook]).self) { group in
+            for (index, spec) in htmlSpecs.enumerated() {
+                group.addTask {
+                    (index, await fetchHTMLSpec(spec))
+                }
             }
-            while let item = await group.next() {
+            for await item in group {
                 indexedBatches.append(item)
-                enqueue()
             }
         }
         return OfficialRankingHelpers.mergeOrderedBatches(indexedBatches)
     }
 
-    private struct EndpointSpec: Sendable {
+    private struct JSONEndpointSpec: Sendable {
+        let rankEndpoint: String // "readIndexlist", "hotsaleslist", "yuepiaolist"
+        let catID: String
+        let pageNum: Int
+        let yearMonth: String?
+        let kindTitle: String
+        let highlightTag: String?
+    }
+
+    private struct HTMLEndpointSpec: Sendable {
         let urlString: String
         let kindTitle: String
     }
 
-    private static func endpointSpecs(for category: RecommendationCategory, page: Int, now: Date) -> [EndpointSpec] {
-        // Strictly use current-month yuepiao (月票榜) and live hotsales (畅销榜) + 1..2 recent months:
-        // live benchmarks proved yuepiao/hotsales hit ~100% on free sources, whereas pre-VIP newbook hits ~0%
-        // and readindex mixes in multi-year completed classics.
+    private static func categoryPairs(for category: RecommendationCategory) -> [(id: String, title: String)] {
         if category.id == RecommendationCategory.rankings.id {
-            if page == 1 {
-                var specs = [
-                    EndpointSpec(urlString: "https://m.qidian.com/rank/yuepiao/catid-1/", kindTitle: "起点月票榜"),
-                    EndpointSpec(urlString: "https://m.qidian.com/rank/hotsales/catid-1/", kindTitle: "起点畅销榜")
-                ]
-                for back in 1...3 {
-                    let ym = OfficialRankingHelpers.yearMonthString(monthsBack: back, from: now)
-                    specs.append(EndpointSpec(urlString: "https://m.qidian.com/rank/yuepiao/catid-1/\(ym)/", kindTitle: "起点月票榜"))
-                }
-                return specs
-            }
-            let startBack = 4 + (page - 2) * 3
-            let endBack = min(startBack + 2, 12)
-            guard startBack <= endBack else { return [] }
-            return (startBack...endBack).map { back in
-                let ym = OfficialRankingHelpers.yearMonthString(monthsBack: back, from: now)
-                return EndpointSpec(urlString: "https://m.qidian.com/rank/yuepiao/catid-1/\(ym)/", kindTitle: "起点月票榜")
-            }
+            return [("-1", "起点月票榜")]
         }
-
-        let catPairs: [(id: String, title: String)]
         switch category.id {
         case RecommendationCategory.xuanhuan.id:
-            catPairs = [("21", "起点玄幻"), ("1", "起点奇幻")]
+            return [("21", "起点玄幻"), ("1", "起点奇幻")]
         case RecommendationCategory.xianxia.id:
-            catPairs = [("22", "起点仙侠"), ("2", "起点武侠")]
+            return [("22", "起点仙侠"), ("2", "起点武侠")]
         case RecommendationCategory.urban.id:
-            catPairs = [("4", "起点都市"), ("15", "起点现实")]
+            return [("4", "起点都市"), ("15", "起点现实")]
         case RecommendationCategory.history.id:
-            catPairs = [("5", "起点历史"), ("6", "起点军事")]
+            return [("5", "起点历史"), ("6", "起点军事")]
         case RecommendationCategory.scifi.id:
-            catPairs = [("9", "起点科幻"), ("20109", "起点诸天")]
+            return [("9", "起点科幻"), ("20109", "起点诸天")]
         case RecommendationCategory.gaming.id:
-            catPairs = [("7", "起点游戏"), ("8", "起点体育")]
+            return [("7", "起点游戏"), ("8", "起点体育")]
         case RecommendationCategory.mystery.id:
-            catPairs = [("10", "起点悬疑")]
+            return [("10", "起点悬疑")]
         case RecommendationCategory.lightnovel.id:
-            catPairs = [("12", "起点轻小说")]
+            return [("12", "起点轻小说")]
         default:
             return []
         }
+    }
+
+    private static func jsonEndpointSpecs(
+        for category: RecommendationCategory,
+        catPairs: [(id: String, title: String)],
+        page: Int,
+        now: Date
+    ) -> [JSONEndpointSpec] {
+        guard let primary = catPairs.first else { return [] }
+        let currentYM = OfficialRankingHelpers.yearMonthString(monthsBack: 0, from: now)
+
+        if category.id == RecommendationCategory.rankings.id {
+            if page == 1 {
+                var specs: [JSONEndpointSpec] = [
+                    // High-priority readership index + 24h bestseller backbone (closest open equivalent to 出圈指数)
+                    JSONEndpointSpec(rankEndpoint: "readIndexlist", catID: "-1", pageNum: 1, yearMonth: nil, kindTitle: "起点高热精选", highlightTag: "高热精选"),
+                    JSONEndpointSpec(rankEndpoint: "hotsaleslist", catID: "-1", pageNum: 1, yearMonth: nil, kindTitle: "起点畅销榜", highlightTag: nil)
+                ]
+                // Full current-month site-wide monthly ticket Top 100 (pages 1..5)
+                for p in 1...5 {
+                    specs.append(JSONEndpointSpec(rankEndpoint: "yuepiaolist", catID: "-1", pageNum: p, yearMonth: currentYM, kindTitle: "起点月票榜", highlightTag: nil))
+                }
+                return specs
+            }
+            // Page 2+: dig #101..#200, #201..#300... (site-wide monthly ticket supports up to 1000 / 50 pages)
+            let startP = (page - 1) * 5 + 1
+            let endP = min(startP + 4, 50)
+            guard startP <= endP else { return [] }
+            var specs: [JSONEndpointSpec] = []
+            if page <= 10 {
+                specs.append(JSONEndpointSpec(rankEndpoint: "readIndexlist", catID: "-1", pageNum: page, yearMonth: nil, kindTitle: "起点高热精选", highlightTag: "高热精选"))
+            }
+            for p in startP...endP {
+                specs.append(JSONEndpointSpec(rankEndpoint: "yuepiaolist", catID: "-1", pageNum: p, yearMonth: currentYM, kindTitle: "起点月票榜", highlightTag: nil))
+            }
+            return specs
+        }
 
         if page == 1 {
-            // Order by ranking tier first so current-month yuepiao and hotsales lead before recent months.
-            var specs: [EndpointSpec] = []
-            for pair in catPairs {
-                specs.append(EndpointSpec(urlString: "https://m.qidian.com/rank/yuepiao/catid\(pair.id)/", kindTitle: pair.title))
+            var specs: [JSONEndpointSpec] = [
+                // Per-category high-priority pinning: ReadIndex Top 20 + 24h Hotsales Top 20 lead each category
+                JSONEndpointSpec(rankEndpoint: "readIndexlist", catID: primary.id, pageNum: 1, yearMonth: nil, kindTitle: primary.title, highlightTag: "高热精选"),
+                JSONEndpointSpec(rankEndpoint: "hotsaleslist", catID: primary.id, pageNum: 1, yearMonth: nil, kindTitle: primary.title, highlightTag: nil)
+            ]
+            // Full current-month per-category monthly ticket Top 100 (pages 1..5, exact parity with Qidian App)
+            for p in 1...5 {
+                specs.append(JSONEndpointSpec(rankEndpoint: "yuepiaolist", catID: primary.id, pageNum: p, yearMonth: currentYM, kindTitle: primary.title, highlightTag: nil))
             }
-            for pair in catPairs {
-                specs.append(EndpointSpec(urlString: "https://m.qidian.com/rank/hotsales/catid\(pair.id)/", kindTitle: pair.title))
-            }
-            let historyCount = (catPairs.count == 1) ? 3 : 2
-            for back in 1...historyCount {
-                let ym = OfficialRankingHelpers.yearMonthString(monthsBack: back, from: now)
-                for pair in catPairs {
-                    specs.append(EndpointSpec(urlString: "https://m.qidian.com/rank/yuepiao/catid\(pair.id)/\(ym)/", kindTitle: pair.title))
+            // Secondary sub-category (e.g. 奇幻/武侠/现实/军事/诸天/体育): current-month Top 60 + Hotsales Top 20
+            if catPairs.count > 1 {
+                let secondary = catPairs[1]
+                specs.append(JSONEndpointSpec(rankEndpoint: "hotsaleslist", catID: secondary.id, pageNum: 1, yearMonth: nil, kindTitle: secondary.title, highlightTag: nil))
+                for p in 1...3 {
+                    specs.append(JSONEndpointSpec(rankEndpoint: "yuepiaolist", catID: secondary.id, pageNum: p, yearMonth: currentYM, kindTitle: secondary.title, highlightTag: nil))
                 }
             }
             return specs
         }
 
-        let startBack = ((catPairs.count == 1) ? 4 : 3) + (page - 2) * 2
-        let endBack = min(startBack + 1, 12)
-        guard startBack <= endBack else { return [] }
-        var specs: [EndpointSpec] = []
-        for back in startBack...endBack {
-            let ym = OfficialRankingHelpers.yearMonthString(monthsBack: back, from: now)
-            for pair in catPairs {
-                specs.append(EndpointSpec(urlString: "https://m.qidian.com/rank/yuepiao/catid\(pair.id)/\(ym)/", kindTitle: pair.title))
+        // Page 2+: dig deeper into category ReadIndex (#21..#100), Hotsales (#21..#100), secondary #61..#100, and prior month monthly tickets
+        var specs: [JSONEndpointSpec] = []
+        let readStart = (page - 1) * 2
+        let readEnd = min(readStart + 1, 10)
+        if readStart <= readEnd {
+            for p in readStart...readEnd {
+                specs.append(JSONEndpointSpec(rankEndpoint: "readIndexlist", catID: primary.id, pageNum: p, yearMonth: nil, kindTitle: primary.title, highlightTag: "高热精选"))
+            }
+        }
+        let hotStart = (page - 1) * 2
+        let hotEnd = min(hotStart + 1, 5)
+        if hotStart <= hotEnd {
+            for p in hotStart...hotEnd {
+                specs.append(JSONEndpointSpec(rankEndpoint: "hotsaleslist", catID: primary.id, pageNum: p, yearMonth: nil, kindTitle: primary.title, highlightTag: nil))
+            }
+        }
+        if page == 2, catPairs.count > 1 {
+            let secondary = catPairs[1]
+            for p in 4...5 {
+                specs.append(JSONEndpointSpec(rankEndpoint: "yuepiaolist", catID: secondary.id, pageNum: p, yearMonth: currentYM, kindTitle: secondary.title, highlightTag: nil))
+            }
+        }
+        let monthsBack = page - 1
+        if monthsBack <= 6 {
+            let prevYM = OfficialRankingHelpers.yearMonthString(monthsBack: monthsBack, from: now)
+            for p in 1...3 {
+                specs.append(JSONEndpointSpec(rankEndpoint: "yuepiaolist", catID: primary.id, pageNum: p, yearMonth: prevYM, kindTitle: primary.title, highlightTag: nil))
             }
         }
         return specs
     }
 
-    private func fetchSpec(_ spec: EndpointSpec) async -> [SearchBook] {
+    private static func fallbackHTMLSpecs(
+        for category: RecommendationCategory,
+        catPairs: [(id: String, title: String)],
+        page: Int,
+        now: Date
+    ) -> [HTMLEndpointSpec] {
+        guard page == 1 else {
+            let ym = OfficialRankingHelpers.yearMonthString(monthsBack: min(page - 1, 6), from: now)
+            return catPairs.map {
+                HTMLEndpointSpec(urlString: "https://m.qidian.com/rank/yuepiao/catid\($0.id)/\(ym)/", kindTitle: $0.title)
+            }
+        }
+        var specs: [HTMLEndpointSpec] = []
+        for pair in catPairs {
+            specs.append(HTMLEndpointSpec(urlString: "https://m.qidian.com/rank/readindex/catid\(pair.id)/", kindTitle: pair.title))
+            specs.append(HTMLEndpointSpec(urlString: "https://m.qidian.com/rank/hotsales/catid\(pair.id)/", kindTitle: pair.title))
+            specs.append(HTMLEndpointSpec(urlString: "https://m.qidian.com/rank/yuepiao/catid\(pair.id)/", kindTitle: pair.title))
+        }
+        return specs
+    }
+
+    public static func extractCSRFToken(from response: HTTPResponse, requestURL: URL) -> String? {
+        if let setCookie = response.headers.first(where: { $0.key.caseInsensitiveCompare("Set-Cookie") == .orderedSame })?.value,
+           let match = csrfCookieRegex.firstMatch(in: setCookie, range: NSRange(setCookie.startIndex..., in: setCookie)),
+           match.numberOfRanges > 1,
+           let range = Range(match.range(at: 1), in: setCookie) {
+            let token = String(setCookie[range]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !token.isEmpty { return token }
+        }
+        if let cookies = HTTPCookieStorage.shared.cookies(for: requestURL),
+           let cookie = cookies.first(where: { $0.name == "_csrfToken" }),
+           !cookie.value.isEmpty {
+            return cookie.value
+        }
+        return nil
+    }
+
+    private func fetchSessionAndPage1(catID: String, kindTitle: String) async -> (csrf: String?, page1Books: [SearchBook]) {
+        guard let url = URL(string: "https://m.qidian.com/rank/yuepiao/catid\(catID)/") else {
+            return (nil, [])
+        }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = timeout
+        request.setValue(OfficialRankingHelpers.mobileUserAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue("zh-CN,zh;q=0.9", forHTTPHeaderField: "Accept-Language")
+        do {
+            let response = try await transport.data(for: request)
+            guard response.statusCode == 200, !response.data.isEmpty else {
+                return (nil, [])
+            }
+            let csrf = Self.extractCSRFToken(from: response, requestURL: url)
+            let books = Self.parseRankHTML(response.decodedText, kindTitle: kindTitle)
+            return (csrf, books)
+        } catch {
+            return (nil, [])
+        }
+    }
+
+    private func fetchJSONSpec(_ spec: JSONEndpointSpec, csrfToken: String) async -> [SearchBook] {
+        var components = URLComponents(string: "https://m.qidian.com/webcommon/rank/\(spec.rankEndpoint)")
+        var queryItems: [URLQueryItem] = [
+            URLQueryItem(name: "gender", value: "male"),
+            URLQueryItem(name: "pageNum", value: "\(spec.pageNum)"),
+            URLQueryItem(name: "catId", value: spec.catID),
+            URLQueryItem(name: "_csrfToken", value: csrfToken)
+        ]
+        if let yearMonth = spec.yearMonth, !yearMonth.isEmpty {
+            queryItems.append(URLQueryItem(name: "yearmonth", value: yearMonth))
+        }
+        components?.queryItems = queryItems
+        guard let url = components?.url else { return [] }
+
+        var request = URLRequest(url: url)
+        request.timeoutInterval = timeout
+        request.setValue(OfficialRankingHelpers.mobileUserAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue("application/json, text/plain, */*", forHTTPHeaderField: "Accept")
+        request.setValue("zh-CN,zh;q=0.9", forHTTPHeaderField: "Accept-Language")
+        request.setValue("https://m.qidian.com/rank/yuepiao/catid\(spec.catID)/", forHTTPHeaderField: "Referer")
+        request.setValue("_csrfToken=\(csrfToken)", forHTTPHeaderField: "Cookie")
+
+        do {
+            let response = try await transport.data(for: request)
+            guard response.statusCode == 200, !response.data.isEmpty else { return [] }
+            return Self.parseRankJSON(response.data, kindTitle: spec.kindTitle, highlightTag: spec.highlightTag)
+        } catch {
+            return []
+        }
+    }
+
+    private func fetchHTMLSpec(_ spec: HTMLEndpointSpec) async -> [SearchBook] {
         guard let url = URL(string: spec.urlString) else { return [] }
         var request = URLRequest(url: url)
         request.timeoutInterval = timeout
@@ -1840,7 +2022,86 @@ public struct QidianRankingProvider: Sendable {
         }
     }
 
+    public static func parseRankJSON(
+        _ data: Data,
+        kindTitle: String,
+        highlightTag: String? = nil
+    ) -> [SearchBook] {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [] }
+        if let code = root["code"] as? Int, code != 0 { return [] }
+        let payload = (root["data"] as? [String: Any]) ?? root
+        guard let records = payload["records"] as? [[String: Any]], !records.isEmpty else { return [] }
+        return parseRecordsArray(records, kindTitle: kindTitle, highlightTag: highlightTag)
+    }
+
+    private static func parseRecordsArray(
+        _ records: [[String: Any]],
+        kindTitle: String,
+        highlightTag: String?
+    ) -> [SearchBook] {
+        var books: [SearchBook] = []
+        books.reserveCapacity(records.count)
+        var seenIDs = Set<String>()
+
+        for record in records {
+            let bid = String(describing: record["bid"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !bid.isEmpty, bid != "<null>", seenIDs.insert(bid).inserted else { continue }
+
+            let rawTitle = ((record["bName"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let cleanedTitle = OfficialRankingHelpers.cleanEditorialTitle(rawTitle)
+            guard !cleanedTitle.isEmpty else { continue }
+
+            let rawAuthor = ((record["bAuth"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let author = OfficialRankingHelpers.cleanEditorialAuthor(rawAuthor)
+            let cat = ((record["cat"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let subCat = ((record["subCat"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let desc = ((record["desc"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let wordCount = ((record["cnt"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+
+            var kindParts: [String] = []
+            if !cat.isEmpty {
+                kindParts.append(cat)
+            } else if !subCat.isEmpty {
+                kindParts.append(subCat)
+            }
+            if let highlightTag, !highlightTag.isEmpty {
+                kindParts.append(highlightTag)
+            }
+
+            var book = SearchBook(
+                bookURL: "https://m.qidian.com/book/\(bid)/",
+                origin: virtualSourceURL,
+                originName: virtualSourceName,
+                type: 0,
+                name: cleanedTitle,
+                author: author
+            )
+            book.coverURL = Self.coverURL(forBookID: bid)
+            book.intro = desc.isEmpty ? nil : desc
+            book.wordCount = wordCount.isEmpty ? nil : wordCount
+            book.kind = kindParts.isEmpty ? kindTitle : kindParts.joined(separator: ",")
+            book.originOrder = Int.max - 1
+            books.append(book)
+        }
+        return books
+    }
+
     public static func parseRankHTML(_ html: String, kindTitle: String) -> [SearchBook] {
+        // Prefer structured SSR pageContext JSON if embedded in modern m.qidian.com pages.
+        if let match = ssrPageContextRegex.firstMatch(in: html, range: NSRange(html.startIndex..., in: html)),
+           match.numberOfRanges > 1,
+           let range = Range(match.range(at: 1), in: html),
+           let jsonData = String(html[range]).data(using: .utf8),
+           let root = try? JSONSerialization.jsonObject(with: jsonData) as? [String: Any],
+           let pageContext = root["pageContext"] as? [String: Any],
+           let pageProps = pageContext["pageProps"] as? [String: Any],
+           let pageData = pageProps["pageData"] as? [String: Any],
+           let records = pageData["records"] as? [[String: Any]],
+           !records.isEmpty {
+            let parsed = parseRecordsArray(records, kindTitle: kindTitle, highlightTag: nil)
+            if !parsed.isEmpty { return parsed }
+        }
+
         guard let doc = try? SwiftSoup.parse(html) else { return [] }
         let items: Elements
         if let listItems = try? doc.select("div.y-list__item"), !listItems.isEmpty() {
@@ -1986,8 +2247,9 @@ public struct QQReadingRankingProvider: Sendable {
         guard !specs.isEmpty else { return [] }
 
         var indexedBatches: [(Int, [SearchBook])] = []
-        // Pace book.qq.com to at most 2 concurrent requests to avoid intermittent empty SSR shells.
-        let maxConcurrent = 2
+        // ubook.reader.qq.com JSON API handles 6 concurrent requests cleanly; pace book.qq.com SSR HTML to 2.
+        let hasHTMLSpec = specs.contains { !$0.isJSONAPI }
+        let maxConcurrent = hasHTMLSpec ? 2 : 6
         await withTaskGroup(of: (Int, [SearchBook]).self) { group in
             var nextIndex = 0
             func enqueue() {
@@ -2015,10 +2277,50 @@ public struct QQReadingRankingProvider: Sendable {
         let kindTitle: String
         let forcedStatus: String?
         let filter: CategoryFilter?
+        let isJSONAPI: Bool
+
+        init(
+            urlString: String,
+            kindTitle: String,
+            forcedStatus: String? = nil,
+            filter: CategoryFilter? = nil,
+            isJSONAPI: Bool = false
+        ) {
+            self.urlString = urlString
+            self.kindTitle = kindTitle
+            self.forcedStatus = forcedStatus
+            self.filter = filter
+            self.isJSONAPI = isJSONAPI
+        }
     }
 
-    // cycle: 2=上架120天内(100% live hit), 3=上架300天内(88% live hit), avoiding cycle-1 (30d unscraped fanfic).
-    private static func rankURL(slug: String, cycle: Int = 2, page: Int) -> String {
+    // Official QQReading mobile web JSON API (ubook.reader.qq.com): 20 books/page, up to 10 pages = 200 books/category.
+    private static func ubookRankSpecs(
+        columnID: Int,
+        title: String,
+        pageRange: ClosedRange<Int>,
+        forcedStatus: String? = nil
+    ) -> [EndpointSpec] {
+        pageRange.map { pageIndex in
+            EndpointSpec(
+                urlString: "https://ubook.reader.qq.com/api/book/rank?columnId=\(columnID)&pageIndex=\(pageIndex)&pageSize=20",
+                kindTitle: title,
+                forcedStatus: forcedStatus,
+                filter: nil,
+                isJSONAPI: true
+            )
+        }
+    }
+
+    private static func monthlyWindow(page: Int, pagesPerBatch: Int = 5, maxPage: Int = 10) -> ClosedRange<Int>? {
+        let start = (max(page, 1) - 1) * pagesPerBatch + 1
+        let end = min(start + pagesPerBatch - 1, maxPage)
+        guard start <= end else { return nil }
+        return start...end
+    }
+
+    // Used for 近期完结 (book.qq.com cycle-3 = 上架300天内完结, avoiding 10-year-old completed classics).
+    private static func htmlFinishRankURL(slug: String, cycle: Int = 3, page: Int) -> String {
         let clamped = min(max(page, 1), 8)
         if clamped == 1 {
             return "https://book.qq.com/book-rank/\(slug)/cycle-\(cycle)"
@@ -2026,137 +2328,123 @@ public struct QQReadingRankingProvider: Sendable {
         return "https://book.qq.com/book-rank/\(slug)/cycle-\(cycle)-\(clamped)"
     }
 
-    // URL slots: /book-cate/{cat1}-{cat2}-{status}-{free}-{words}-{updateTime}-{sort}-{page}
-    // status: 0=全部, 1=连载中, 2=已完结; sort: 0=实时人气, 1=历史总收藏(避免老书!), 2=实时畅销.
-    private static func cateURL(categoryID: String, status: Int = 1, sort: Int = 0, page: Int) -> String {
-        "https://book.qq.com/book-cate/\(categoryID)-0-\(status)-0-0-0-\(sort)-\(max(page, 1))"
-    }
-
-    private static func multiPageCateSpecs(
-        categoryID: String,
-        title: String,
-        status: Int = 1,
-        sort: Int = 0,
-        page: Int,
-        pagesPerBatch: Int = 2
-    ) -> [EndpointSpec] {
-        let start = (max(page, 1) - 1) * pagesPerBatch + 1
-        let end = start + pagesPerBatch - 1
-        return (start...end).map { p in
-            EndpointSpec(
-                urlString: cateURL(categoryID: categoryID, status: status, sort: sort, page: p),
-                kindTitle: title,
-                forcedStatus: status == 1 ? "连载" : nil,
-                filter: nil
-            )
-        }
-    }
-
-    private static func liveRankSpecs(
-        isFemale: Bool,
-        title: String,
-        filter: CategoryFilter,
-        page: Int
-    ) -> [EndpointSpec] {
-        guard page == 1 else { return [] }
-        let sellSlug = isFemale ? "female-sell" : "male-sell"
-        // Prioritize cycle-2 (上架120天内) and cycle-3 (上架300天内): both are strictly within 1 year AND 88%-100% readable!
-        var specs: [EndpointSpec] = []
-        for p in 1...3 {
-            specs.append(EndpointSpec(urlString: rankURL(slug: sellSlug, cycle: 2, page: p), kindTitle: title, forcedStatus: nil, filter: filter))
-        }
-        for p in 1...3 {
-            specs.append(EndpointSpec(urlString: rankURL(slug: sellSlug, cycle: 3, page: p), kindTitle: title, forcedStatus: nil, filter: filter))
-        }
-        return specs
-    }
-
     private static func endpointSpecs(for category: RecommendationCategory, page: Int) -> [EndpointSpec] {
         switch category.id {
         case RecommendationCategory.rankings.id:
-            let rankStart = (max(page, 1) - 1) * 2 + 1
-            let rankEnd = min(rankStart + 1, 8)
-            guard rankStart <= rankEnd else { return [] }
             var specs: [EndpointSpec] = []
-            for p in rankStart...rankEnd {
-                specs.append(EndpointSpec(urlString: rankURL(slug: "male-sell", cycle: 2, page: p), kindTitle: "QQ阅读120天热销", forcedStatus: nil, filter: nil))
-                specs.append(EndpointSpec(urlString: rankURL(slug: "male-sell", cycle: 3, page: p), kindTitle: "QQ阅读年度热销", forcedStatus: nil, filter: nil))
-                specs.append(EndpointSpec(urlString: rankURL(slug: "female-sell", cycle: 2, page: p), kindTitle: "QQ阅读女频120天热销", forcedStatus: nil, filter: nil))
-                specs.append(EndpointSpec(urlString: rankURL(slug: "female-sell", cycle: 3, page: p), kindTitle: "QQ阅读女频年度热销", forcedStatus: nil, filter: nil))
+            if let maleRange = monthlyWindow(page: page, pagesPerBatch: 5, maxPage: 10) {
+                // 男频当月月票总榜 (543063): #1..#100 on page 1, #101..#200 on page 2
+                specs += ubookRankSpecs(columnID: 543063, title: "QQ阅读男频月票榜", pageRange: maleRange)
+            }
+            if let femaleRange = monthlyWindow(page: page, pagesPerBatch: 3, maxPage: 10) {
+                // 女频当月月票总榜 (543100): #1..#60 on page 1
+                specs += ubookRankSpecs(columnID: 543100, title: "QQ阅读女频月票榜", pageRange: femaleRange)
             }
             return specs
+
         case RecommendationCategory.completed.id:
             let rankStart = (max(page, 1) - 1) * 2 + 1
             let rankEnd = min(rankStart + 1, 8)
             guard rankStart <= rankEnd else { return [] }
             var specs: [EndpointSpec] = []
             for p in rankStart...rankEnd {
-                specs.append(EndpointSpec(urlString: rankURL(slug: "male-finish", cycle: 3, page: p), kindTitle: "QQ阅读近期完本", forcedStatus: "完结", filter: nil))
-                specs.append(EndpointSpec(urlString: rankURL(slug: "female-finish", cycle: 3, page: p), kindTitle: "QQ阅读女频近期完本", forcedStatus: "完结", filter: nil))
+                specs.append(EndpointSpec(urlString: htmlFinishRankURL(slug: "male-finish", cycle: 3, page: p), kindTitle: "QQ阅读近期完本", forcedStatus: "完结"))
+                specs.append(EndpointSpec(urlString: htmlFinishRankURL(slug: "female-finish", cycle: 3, page: p), kindTitle: "QQ阅读女频近期完本", forcedStatus: "完结"))
             }
             return specs
+
         case RecommendationCategory.xuanhuan.id:
-            let filter = CategoryFilter(allowedCategoryIDs: ["20001", "20005"], allowedKeywords: ["玄幻", "奇幻", "异世", "高武", "魔法", "争霸"])
-            return liveRankSpecs(isFemale: false, title: "QQ阅读玄幻", filter: filter, page: page)
-                + multiPageCateSpecs(categoryID: "20001", title: "QQ阅读玄幻", status: 1, sort: 0, page: page, pagesPerBatch: 3)
-                + multiPageCateSpecs(categoryID: "20001", title: "QQ阅读玄幻畅销", status: 0, sort: 2, page: page, pagesPerBatch: 2)
-                + multiPageCateSpecs(categoryID: "20005", title: "QQ阅读奇幻", status: 1, sort: 0, page: page, pagesPerBatch: 2)
+            var specs: [EndpointSpec] = []
+            if let primary = monthlyWindow(page: page, pagesPerBatch: 5, maxPage: 10) {
+                specs += ubookRankSpecs(columnID: 542802, title: "QQ阅读玄幻月票", pageRange: primary)
+            }
+            if let secondary = monthlyWindow(page: page, pagesPerBatch: 2, maxPage: 10) {
+                specs += ubookRankSpecs(columnID: 542809, title: "QQ阅读奇幻月票", pageRange: secondary)
+            }
+            return specs
+
         case RecommendationCategory.xianxia.id:
-            let filter = CategoryFilter(allowedCategoryIDs: ["20014", "20010"], allowedKeywords: ["仙侠", "武侠", "修真", "修仙", "幻修", "神话"])
-            return liveRankSpecs(isFemale: false, title: "QQ阅读仙侠", filter: filter, page: page)
-                + multiPageCateSpecs(categoryID: "20014", title: "QQ阅读仙侠", status: 1, sort: 0, page: page, pagesPerBatch: 3)
-                + multiPageCateSpecs(categoryID: "20014", title: "QQ阅读仙侠畅销", status: 0, sort: 2, page: page, pagesPerBatch: 2)
-                + multiPageCateSpecs(categoryID: "20010", title: "QQ阅读武侠", status: 1, sort: 0, page: page, pagesPerBatch: 2)
+            var specs: [EndpointSpec] = []
+            if let primary = monthlyWindow(page: page, pagesPerBatch: 5, maxPage: 10) {
+                specs += ubookRankSpecs(columnID: 542805, title: "QQ阅读仙侠月票", pageRange: primary)
+            }
+            if let secondary = monthlyWindow(page: page, pagesPerBatch: 2, maxPage: 10) {
+                specs += ubookRankSpecs(columnID: 542810, title: "QQ阅读武侠月票", pageRange: secondary)
+            }
+            return specs
+
         case RecommendationCategory.urban.id:
-            let filter = CategoryFilter(allowedCategoryIDs: ["20019", "20065"], allowedKeywords: ["都市", "异能", "职场", "娱乐", "生活", "现实", "商战"])
-            return liveRankSpecs(isFemale: false, title: "QQ阅读都市", filter: filter, page: page)
-                + multiPageCateSpecs(categoryID: "20019", title: "QQ阅读都市", status: 1, sort: 0, page: page, pagesPerBatch: 3)
-                + multiPageCateSpecs(categoryID: "20019", title: "QQ阅读都市畅销", status: 0, sort: 2, page: page, pagesPerBatch: 2)
-                + multiPageCateSpecs(categoryID: "20065", title: "QQ阅读现实", status: 1, sort: 0, page: page, pagesPerBatch: 2)
+            var specs: [EndpointSpec] = []
+            if let primary = monthlyWindow(page: page, pagesPerBatch: 5, maxPage: 10) {
+                specs += ubookRankSpecs(columnID: 542803, title: "QQ阅读都市月票", pageRange: primary)
+            }
+            if let secondary = monthlyWindow(page: page, pagesPerBatch: 2, maxPage: 10) {
+                specs += ubookRankSpecs(columnID: 542812, title: "QQ阅读现实月票", pageRange: secondary)
+            }
+            return specs
+
         case RecommendationCategory.history.id:
-            let filter = CategoryFilter(allowedCategoryIDs: ["20028", "20032"], allowedKeywords: ["历史", "架空", "军事", "战争", "秦汉", "两晋", "两宋", "大唐", "明清"])
-            return liveRankSpecs(isFemale: false, title: "QQ阅读历史", filter: filter, page: page)
-                + multiPageCateSpecs(categoryID: "20028", title: "QQ阅读历史", status: 1, sort: 0, page: page, pagesPerBatch: 3)
-                + multiPageCateSpecs(categoryID: "20028", title: "QQ阅读历史畅销", status: 0, sort: 2, page: page, pagesPerBatch: 2)
-                + multiPageCateSpecs(categoryID: "20032", title: "QQ阅读军事", status: 1, sort: 0, page: page, pagesPerBatch: 2)
+            var specs: [EndpointSpec] = []
+            if let primary = monthlyWindow(page: page, pagesPerBatch: 5, maxPage: 10) {
+                specs += ubookRankSpecs(columnID: 542806, title: "QQ阅读历史月票", pageRange: primary)
+            }
+            if let secondary = monthlyWindow(page: page, pagesPerBatch: 2, maxPage: 10) {
+                specs += ubookRankSpecs(columnID: 542808, title: "QQ阅读军事月票", pageRange: secondary)
+            }
+            return specs
+
         case RecommendationCategory.scifi.id:
-            let filter = CategoryFilter(allowedCategoryIDs: ["20042", "20109"], allowedKeywords: ["科幻", "星际", "末世", "机甲", "未来", "诸天", "无限", "时空", "进化"])
-            return liveRankSpecs(isFemale: false, title: "QQ阅读科幻", filter: filter, page: page)
-                + multiPageCateSpecs(categoryID: "20109", title: "QQ阅读诸天科幻", status: 1, sort: 0, page: page, pagesPerBatch: 3)
-                + multiPageCateSpecs(categoryID: "20109", title: "QQ阅读诸天畅销", status: 0, sort: 2, page: page, pagesPerBatch: 2)
-                + multiPageCateSpecs(categoryID: "20042", title: "QQ阅读科幻", status: 1, sort: 0, page: page, pagesPerBatch: 2)
+            guard let primary = monthlyWindow(page: page, pagesPerBatch: 5, maxPage: 10) else { return [] }
+            return ubookRankSpecs(columnID: 542804, title: "QQ阅读科幻月票", pageRange: primary)
+
         case RecommendationCategory.gaming.id:
-            let filter = CategoryFilter(allowedCategoryIDs: ["20050", "20054"], allowedKeywords: ["游戏", "网游", "电竞", "体育", "竞技", "虚拟"])
-            return liveRankSpecs(isFemale: false, title: "QQ阅读游戏", filter: filter, page: page)
-                + multiPageCateSpecs(categoryID: "20050", title: "QQ阅读游戏", status: 1, sort: 0, page: page, pagesPerBatch: 3)
-                + multiPageCateSpecs(categoryID: "20050", title: "QQ阅读游戏畅销", status: 0, sort: 2, page: page, pagesPerBatch: 2)
-                + multiPageCateSpecs(categoryID: "20054", title: "QQ阅读体育", status: 1, sort: 0, page: page, pagesPerBatch: 2)
+            var specs: [EndpointSpec] = []
+            // QQ阅读男频游戏畅销(上架120天内 542829 + 上架300天内 542839) + 体育月票(542811)
+            if let sell120 = monthlyWindow(page: page, pagesPerBatch: 3, maxPage: 9) {
+                specs += ubookRankSpecs(columnID: 542829, title: "QQ阅读游戏畅销", pageRange: sell120)
+                specs += ubookRankSpecs(columnID: 542839, title: "QQ阅读游戏热榜", pageRange: sell120)
+            }
+            if let sports = monthlyWindow(page: page, pagesPerBatch: 3, maxPage: 10) {
+                specs += ubookRankSpecs(columnID: 542811, title: "QQ阅读体育月票", pageRange: sports)
+            }
+            return specs
+
         case RecommendationCategory.mystery.id:
-            let filter = CategoryFilter(allowedCategoryIDs: ["20037"], allowedKeywords: ["悬疑", "灵异", "推理", "诡异", "探险", "惊悚"])
-            return liveRankSpecs(isFemale: false, title: "QQ阅读悬疑", filter: filter, page: page)
-                + multiPageCateSpecs(categoryID: "20037", title: "QQ阅读悬疑", status: 1, sort: 0, page: page, pagesPerBatch: 3)
-                + multiPageCateSpecs(categoryID: "20037", title: "QQ阅读悬疑畅销", status: 0, sort: 2, page: page, pagesPerBatch: 3)
+            guard let primary = monthlyWindow(page: page, pagesPerBatch: 5, maxPage: 10) else { return [] }
+            return ubookRankSpecs(columnID: 542807, title: "QQ阅读悬疑月票", pageRange: primary)
+
         case RecommendationCategory.lightnovel.id:
-            let filter = CategoryFilter(allowedCategoryIDs: ["20059"], allowedKeywords: ["轻小说", "同人", "二次元", "衍生", "幻想", "吐槽"])
-            return liveRankSpecs(isFemale: false, title: "QQ阅读轻小说", filter: filter, page: page)
-                + multiPageCateSpecs(categoryID: "20059", title: "QQ阅读轻小说", status: 1, sort: 0, page: page, pagesPerBatch: 3)
-                + multiPageCateSpecs(categoryID: "20059", title: "QQ阅读轻小说畅销", status: 0, sort: 2, page: page, pagesPerBatch: 3)
+            var specs: [EndpointSpec] = []
+            // QQ阅读男频轻小说畅销(上架120天内 542826 + 上架300天内 542836) + 轻小说潜力(542857)
+            if let sellRange = monthlyWindow(page: page, pagesPerBatch: 3, maxPage: 9) {
+                specs += ubookRankSpecs(columnID: 542826, title: "QQ阅读轻小说畅销", pageRange: sellRange)
+                specs += ubookRankSpecs(columnID: 542836, title: "QQ阅读轻小说热榜", pageRange: sellRange)
+            }
+            if let extraRange = monthlyWindow(page: page, pagesPerBatch: 2, maxPage: 10) {
+                specs += ubookRankSpecs(columnID: 542857, title: "QQ阅读轻小说潜力", pageRange: extraRange)
+            }
+            return specs
+
         case RecommendationCategory.ancientRomance.id:
-            let filter = CategoryFilter(allowedCategoryIDs: ["30013"], allowedKeywords: ["古言", "古代", "宫斗", "宅斗", "穿越", "经商", "种田", "女尊"])
-            return liveRankSpecs(isFemale: true, title: "QQ阅读古言", filter: filter, page: page)
-                + multiPageCateSpecs(categoryID: "30013", title: "QQ阅读古言", status: 1, sort: 0, page: page, pagesPerBatch: 3)
-                + multiPageCateSpecs(categoryID: "30013", title: "QQ阅读古言畅销", status: 0, sort: 2, page: page, pagesPerBatch: 3)
+            guard let primary = monthlyWindow(page: page, pagesPerBatch: 5, maxPage: 10) else { return [] }
+            return ubookRankSpecs(columnID: 542613, title: "QQ阅读古言月票", pageRange: primary)
+
         case RecommendationCategory.modernRomance.id:
-            let filter = CategoryFilter(allowedCategoryIDs: ["30020"], allowedKeywords: ["现言", "现代", "都市", "豪门", "婚恋", "甜宠", "总裁", "职场"])
-            return liveRankSpecs(isFemale: true, title: "QQ阅读现言", filter: filter, page: page)
-                + multiPageCateSpecs(categoryID: "30020", title: "QQ阅读现言", status: 1, sort: 0, page: page, pagesPerBatch: 3)
-                + multiPageCateSpecs(categoryID: "30020", title: "QQ阅读现言畅销", status: 0, sort: 2, page: page, pagesPerBatch: 3)
+            guard let primary = monthlyWindow(page: page, pagesPerBatch: 5, maxPage: 10) else { return [] }
+            return ubookRankSpecs(columnID: 542612, title: "QQ阅读现言月票", pageRange: primary)
+
         case RecommendationCategory.youthRomance.id:
-            let filter = CategoryFilter(allowedCategoryIDs: ["30001", "30008", "30042", "30055"], allowedKeywords: ["幻情", "仙侠", "玄幻", "快穿", "星际", "青春", "异世", "同人"])
-            return liveRankSpecs(isFemale: true, title: "QQ阅读幻情", filter: filter, page: page)
-                + multiPageCateSpecs(categoryID: "30001", title: "QQ阅读幻情", status: 1, sort: 0, page: page, pagesPerBatch: 3)
-                + multiPageCateSpecs(categoryID: "30008", title: "QQ阅读女频仙侠", status: 1, sort: 0, page: page, pagesPerBatch: 2)
-                + multiPageCateSpecs(categoryID: "30001", title: "QQ阅读幻情畅销", status: 0, sort: 2, page: page, pagesPerBatch: 2)
+            var specs: [EndpointSpec] = []
+            if let r3 = monthlyWindow(page: page, pagesPerBatch: 3, maxPage: 10) {
+                specs += ubookRankSpecs(columnID: 542614, title: "QQ阅读幻言月票", pageRange: r3)
+            }
+            if let r2 = monthlyWindow(page: page, pagesPerBatch: 2, maxPage: 10) {
+                specs += ubookRankSpecs(columnID: 542616, title: "QQ阅读女频仙侠月票", pageRange: r2)
+                specs += ubookRankSpecs(columnID: 542618, title: "QQ阅读青春月票", pageRange: r2)
+                specs += ubookRankSpecs(columnID: 542615, title: "QQ阅读女频科幻月票", pageRange: r2)
+            }
+            return specs
+
         default:
             return []
         }
@@ -2168,6 +2456,18 @@ public struct QQReadingRankingProvider: Sendable {
         request.timeoutInterval = timeout
         request.setValue(OfficialRankingHelpers.desktopUserAgent, forHTTPHeaderField: "User-Agent")
         request.setValue("zh-CN,zh;q=0.9", forHTTPHeaderField: "Accept-Language")
+        if spec.isJSONAPI {
+            request.setValue("application/json, text/plain, */*", forHTTPHeaderField: "Accept")
+            request.setValue("https://ubook.reader.qq.com/book-rank/", forHTTPHeaderField: "Referer")
+            do {
+                let response = try await transport.data(for: request)
+                guard response.statusCode == 200, !response.data.isEmpty else { return [] }
+                return Self.parseRankJSON(response.data, kindTitle: spec.kindTitle, forcedStatus: spec.forcedStatus)
+            } catch {
+                return []
+            }
+        }
+
         // Retry up to 3 attempts with brief backoff when book.qq.com returns an intermittent empty SSR shell.
         for attempt in 0..<3 {
             do {
@@ -2190,6 +2490,94 @@ public struct QQReadingRankingProvider: Sendable {
             }
         }
         return []
+    }
+
+    public static func parseRankJSON(
+        _ data: Data,
+        kindTitle: String,
+        forcedStatus: String? = nil
+    ) -> [SearchBook] {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [] }
+        if let code = root["code"] as? Int, code != 0 { return [] }
+        guard let payload = root["data"] as? [String: Any],
+              let column = payload["column"] as? [String: Any],
+              let items = column["books"] as? [[String: Any]] else { return [] }
+
+        var books: [SearchBook] = []
+        books.reserveCapacity(items.count)
+        var seenIDs = Set<String>()
+
+        for item in items {
+            let bid = String(describing: item["id"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !bid.isEmpty, bid != "<null>", seenIDs.insert(bid).inserted else { continue }
+
+            let rawTitle = ((item["title"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let cleanedTitle = OfficialRankingHelpers.cleanEditorialTitle(rawTitle)
+            guard !cleanedTitle.isEmpty else { continue }
+
+            let rawAuthor = ((item["author"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let author = OfficialRankingHelpers.cleanEditorialAuthor(rawAuthor)
+            let intro = ((item["intro"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let lastChapter = ((item["lastChapterName"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+
+            var categoryTag = ""
+            if let categories = item["categories"] as? [[String: Any]] {
+                let names = categories.compactMap { ($0["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty && $0 != "小说" && $0 != "女生" && $0 != "男生" }
+                if let primaryCat = names.first {
+                    categoryTag = primaryCat
+                }
+            }
+
+            guard !RecommendationContentGuard.containsBaihe(name: cleanedTitle, kind: categoryTag, intro: intro) else {
+                continue
+            }
+
+            var statusText = forcedStatus ?? ""
+            if statusText.isEmpty {
+                if let isFinished = item["finished"] as? Bool {
+                    statusText = isFinished ? "完结" : "连载"
+                } else if let finNum = item["finished"] as? NSNumber {
+                    statusText = finNum.intValue == 1 ? "完结" : "连载"
+                }
+            }
+
+            var wordCount: String?
+            if let totalWords = (item["totalWords"] as? NSNumber)?.doubleValue, totalWords >= 1_000 {
+                if totalWords >= 10_000 {
+                    let wan = totalWords / 10_000.0
+                    wordCount = wan.truncatingRemainder(dividingBy: 1) < 0.05
+                        ? "\(Int(wan))万字"
+                        : String(format: "%.1f万字", wan)
+                } else {
+                    wordCount = "\(Int(totalWords))字"
+                }
+            }
+
+            var kindParts: [String] = []
+            if !categoryTag.isEmpty { kindParts.append(categoryTag) }
+            if !statusText.isEmpty { kindParts.append(statusText) }
+
+            let rawCover = ((item["cover"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let coverURL = rawCover.hasPrefix("http") ? rawCover : Self.coverURL(forBookID: bid)
+
+            var book = SearchBook(
+                bookURL: "https://book.qq.com/book-detail/\(bid)",
+                origin: virtualSourceURL,
+                originName: virtualSourceName,
+                type: 0,
+                name: cleanedTitle,
+                author: author
+            )
+            book.coverURL = coverURL
+            book.intro = intro.isEmpty ? nil : intro
+            book.wordCount = wordCount
+            book.latestChapterTitle = lastChapter.isEmpty ? nil : lastChapter
+            book.kind = kindParts.isEmpty ? kindTitle : kindParts.joined(separator: ",")
+            book.originOrder = Int.max - 1
+            books.append(book)
+        }
+        return books
     }
 
     public static func parseRankHTML(
@@ -3169,7 +3557,7 @@ public struct RecommendationAggregator: Sendable {
         category: RecommendationCategory,
         page: Int
     ) async -> [SearchBook] {
-        let deadline = max(hardDeadline, 18.0)
+        let deadline = max(hardDeadline, 22.0)
         return await withTaskGroup(of: [SearchBook]?.self) { group in
             group.addTask {
                 await suite.fetch(platform: platform, category: category, page: page)
@@ -4051,16 +4439,21 @@ public struct RecommendationSourceVerifier: Sendable {
     private let fullTOCPreloadCount: Int
     private let fastVerifyChapterLimit: Int
 
+    private static let trailingParentheticalRegex = try! NSRegularExpression(
+        pattern: #"\s*[（(\[【][^）)\]】]{1,40}[）)\]】]\s*$"#
+    )
+    private static let subtitleSplitChars = CharacterSet(charactersIn: "：:，,、！？!?—–-")
+
     public init(
-        bookService: NetworkBookService = .init(timeoutCap: 4.5),
+        bookService: NetworkBookService = .init(timeoutCap: 6.0),
         searchService: BookSearchService = .init(),
         maxConcurrent: Int = 36,
         maxPerHost: Int = 2,
-        maxConcurrentFallbackSearches: Int = 10,
+        maxConcurrentFallbackSearches: Int = 14,
         maxKnownOriginsPerBook: Int = 5,
-        maxFallbackSearchSources: Int = 28,
+        maxFallbackSearchSources: Int = 36,
         probeHardDeadline: TimeInterval = 6.0,
-        fallbackHardDeadline: TimeInterval = 14.0,
+        fallbackHardDeadline: TimeInterval = 24.0,
         cacheTTL: TimeInterval = 72 * 3600,
         fullTOCPreloadCount: Int = 120,
         fastVerifyChapterLimit: Int = 5
@@ -4119,7 +4512,7 @@ public struct RecommendationSourceVerifier: Sendable {
         let searchablePool = Self.buildSearchCandidatePool(
             sources: Array(enabledByURL.values),
             sourceHealth: sourceHealth,
-            limit: max(maxFallbackSearchSources * 2, maxFallbackSearchSources),
+            limit: nil,
             now: now
         )
         let preloadCandidates = candidates.sorted { lhs, rhs in
@@ -4155,6 +4548,8 @@ public struct RecommendationSourceVerifier: Sendable {
                 }
 
                 let hostLimiter = HostConcurrencyLimiter(maxPerHost: verifier.maxPerHost)
+                let fastSearchHostLimiter = HostConcurrencyLimiter(maxPerHost: 3)
+                let slowSearchHostLimiter = HostConcurrencyLimiter(maxPerHost: 1)
                 let fallbackLimiter = AsyncSlotLimiter(limit: verifier.maxConcurrentFallbackSearches)
                 let circuitBreaker = VerificationCircuitBreaker(hardFailureThreshold: 2)
                 var processed = 0
@@ -4196,6 +4591,8 @@ public struct RecommendationSourceVerifier: Sendable {
                                 sourceHealth: sourceHealth,
                                 searchablePool: searchablePool,
                                 hostLimiter: hostLimiter,
+                                fastSearchHostLimiter: fastSearchHostLimiter,
+                                slowSearchHostLimiter: slowSearchHostLimiter,
                                 fallbackLimiter: fallbackLimiter,
                                 circuitBreaker: circuitBreaker,
                                 now: now
@@ -4279,6 +4676,8 @@ public struct RecommendationSourceVerifier: Sendable {
         sourceHealth: [String: SourceHealthRecord],
         searchablePool: [BookSource],
         hostLimiter: HostConcurrencyLimiter,
+        fastSearchHostLimiter: HostConcurrencyLimiter,
+        slowSearchHostLimiter: HostConcurrencyLimiter,
         fallbackLimiter: AsyncSlotLimiter,
         circuitBreaker: VerificationCircuitBreaker,
         now: Date
@@ -4394,9 +4793,10 @@ public struct RecommendationSourceVerifier: Sendable {
             }
         }
 
-        // 3. Two-tier platform-directed golden search fallback ONLY for high-value titles (official-ranked or multi-source).
-        // Tier 1 searches the 12 highest-affinity fast/all-platform sources first (8.5s per-source timeout to survive ~5.7s
-        // server-side search delays), expanding to Tier 2 (next 16 sources) only when Tier 1 misses.
+        // 3. Three-wave per-host paced golden search fallback for official-ranked / multi-source titles:
+        // - Wave 1: Ultra-fast 0.8s-1.8s free sources (resolves ~75%-95% of books in ~1.5s without touching slow Jieqi sites).
+        // - Wave 2: Next 14 high-coverage all-platform/specialist sources paced at 1 search/host (zero Jieqi rate-limit drops).
+        // - Wave 3: Subtitle-trimmed short query (e.g. stripping trailing parentheses/colon subtitles) + backup Tier-3 sources.
         let allowFallbackSearch = book.isOfficialRanked || book.recommendCount >= 2
         guard allowFallbackSearch else {
             return Task.isCancelled ? .cancelled : .discarded(book.id, failedURLs, hadTimeout)
@@ -4416,53 +4816,128 @@ public struct RecommendationSourceVerifier: Sendable {
             return Task.isCancelled ? .cancelled : .discarded(book.id, failedURLs, hadTimeout)
         }
 
-        let tier1Size = min(12, cappedSources.count)
-        let tier1Sources = Array(cappedSources.prefix(tier1Size))
-        let tier2Sources = Array(cappedSources.dropFirst(tier1Size))
-
-        let tier1Result: VerifiedRecommendationBook?
-        do {
-            tier1Result = try await fallbackLimiter.withPermit {
-                await searchFallbackWithDeadline(
-                    book: book,
-                    preloadFullTOC: preloadFullTOC,
-                    sources: tier1Sources,
-                    enabledByURL: enabledByURL,
-                    hostLimiter: hostLimiter,
-                    circuitBreaker: circuitBreaker
-                )
-            }
-        } catch {
-            return .cancelled
+        let fastTier = cappedSources.filter(Self.isUltraFastFreeSource)
+        let standardTier = cappedSources.filter { !Self.isUltraFastFreeSource($0) }
+        let wave1Sources: [BookSource]
+        let wave2Sources: [BookSource]
+        let wave3BackupSources: [BookSource]
+        if !fastTier.isEmpty {
+            wave1Sources = Array(fastTier.prefix(5))
+            wave2Sources = Array(standardTier.prefix(14))
+            wave3BackupSources = Array(standardTier.dropFirst(14))
+        } else {
+            let split = min(12, cappedSources.count)
+            wave1Sources = Array(cappedSources.prefix(split))
+            wave2Sources = Array(cappedSources.dropFirst(split))
+            wave3BackupSources = []
         }
 
-        if Task.isCancelled { return .cancelled }
-        if let verified = tier1Result {
-            return .verified(verified)
-        }
+        let cleanTitle = BookSourceSwitchService.cleanBookTitle(book.name)
+        let primaryQuery = cleanTitle.isEmpty ? book.name : cleanTitle
+        let shortQuery = Self.fallbackShortQuery(for: primaryQuery)
 
-        if !tier2Sources.isEmpty {
-            let tier2Result: VerifiedRecommendationBook?
+        func runWave(_ waveSources: [BookSource], query: String) async -> VerifiedRecommendationBook? {
+            guard !waveSources.isEmpty, !Task.isCancelled else { return nil }
             do {
-                tier2Result = try await fallbackLimiter.withPermit {
+                return try await fallbackLimiter.withPermit {
                     await searchFallbackWithDeadline(
                         book: book,
+                        queryOverride: query,
                         preloadFullTOC: preloadFullTOC,
-                        sources: tier2Sources,
+                        sources: waveSources,
                         enabledByURL: enabledByURL,
                         hostLimiter: hostLimiter,
+                        fastSearchHostLimiter: fastSearchHostLimiter,
+                        slowSearchHostLimiter: slowSearchHostLimiter,
                         circuitBreaker: circuitBreaker
                     )
                 }
             } catch {
-                return .cancelled
-            }
-            if Task.isCancelled { return .cancelled }
-            if let verified = tier2Result {
-                return .verified(verified)
+                return nil
             }
         }
+
+        if let verified = await runWave(wave1Sources, query: primaryQuery) {
+            return .verified(verified)
+        }
+        if Task.isCancelled { return .cancelled }
+
+        if let verified = await runWave(wave2Sources, query: primaryQuery) {
+            return .verified(verified)
+        }
+        if Task.isCancelled { return .cancelled }
+
+        // Wave 3a: Retry top fast + golden sources with subtitle-trimmed short query (rescues "书名（副标题）" & "前缀：副标题").
+        if let shortQuery {
+            let retrySources = Array((wave1Sources + wave2Sources.prefix(8)).prefix(12))
+            if let verified = await runWave(retrySources, query: shortQuery) {
+                return .verified(verified)
+            }
+            if Task.isCancelled { return .cancelled }
+        }
+
+        // Wave 3b: Expand into remaining verified backup sources only for the small tail of misses.
+        if !wave3BackupSources.isEmpty {
+            if let verified = await runWave(wave3BackupSources, query: primaryQuery) {
+                return .verified(verified)
+            }
+            if Task.isCancelled { return .cancelled }
+            if let shortQuery, let verified = await runWave(Array(wave3BackupSources.prefix(10)), query: shortQuery) {
+                return .verified(verified)
+            }
+            if Task.isCancelled { return .cancelled }
+        }
+
         return .discarded(book.id, failedURLs, hadTimeout)
+    }
+
+    public static func stripTrailingParenthetical(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        let range = NSRange(trimmed.startIndex..., in: trimmed)
+        let stripped = trailingParentheticalRegex.stringByReplacingMatches(
+            in: trimmed,
+            range: range,
+            withTemplate: ""
+        ).trimmingCharacters(in: .whitespacesAndNewlines)
+        return stripped.count >= 2 ? stripped : trimmed
+    }
+
+    public static func fallbackShortQuery(for rawTitle: String) -> String? {
+        let cleaned = BookSourceSwitchService.cleanBookTitle(rawTitle).trimmingCharacters(in: .whitespacesAndNewlines)
+        let base = cleaned.isEmpty ? rawTitle.trimmingCharacters(in: .whitespacesAndNewlines) : cleaned
+        guard !base.isEmpty else { return nil }
+
+        let withoutParen = stripTrailingParenthetical(base)
+        if withoutParen != base, withoutParen.count >= 2 {
+            return withoutParen
+        }
+
+        let parts = withoutParen
+            .components(separatedBy: subtitleSplitChars)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { $0.count >= 3 }
+        if let longest = parts.max(by: { $0.count < $1.count }), longest != withoutParen {
+            return longest
+        }
+        return nil
+    }
+
+    private static func isUltraFastFreeSource(_ source: BookSource) -> Bool {
+        let blob = "\(source.bookSourceName) \(source.bookSourceUrl)".lowercased()
+        return blob.contains("23.225.143.232")
+            || blob.contains("23.224.242.55")
+            || blob.contains("ingml.cc")
+            || blob.contains("u9mm.com")
+            || blob.contains("yy228.com")
+    }
+
+    private static func isLoginGatedSource(_ source: BookSource) -> Bool {
+        let url = source.bookSourceUrl.lowercased()
+        if url.contains("mulides-pyfq.ms.show") || source.bookSourceName.contains("木里书屋") {
+            return true
+        }
+        return false
     }
 
     private func probeOriginWithLimiter(
@@ -4503,10 +4978,13 @@ public struct RecommendationSourceVerifier: Sendable {
 
     private func searchFallbackWithDeadline(
         book: RecommendedBook,
+        queryOverride: String,
         preloadFullTOC: Bool,
         sources: [BookSource],
         enabledByURL: [String: BookSource],
         hostLimiter: HostConcurrencyLimiter,
+        fastSearchHostLimiter: HostConcurrencyLimiter,
+        slowSearchHostLimiter: HostConcurrencyLimiter,
         circuitBreaker: VerificationCircuitBreaker
     ) async -> VerifiedRecommendationBook? {
         let deadline = fallbackHardDeadline
@@ -4514,10 +4992,13 @@ public struct RecommendationSourceVerifier: Sendable {
             group.addTask {
                 await searchFallbackFirstValid(
                     book: book,
+                    queryOverride: queryOverride,
                     preloadFullTOC: preloadFullTOC,
                     sources: sources,
                     enabledByURL: enabledByURL,
                     hostLimiter: hostLimiter,
+                    fastSearchHostLimiter: fastSearchHostLimiter,
+                    slowSearchHostLimiter: slowSearchHostLimiter,
                     circuitBreaker: circuitBreaker
                 )
             }
@@ -4531,102 +5012,237 @@ public struct RecommendationSourceVerifier: Sendable {
         }
     }
 
+    private enum CandidateMatchTier: Sendable {
+        case strict
+        case exactLongTitleAuthorVariant
+    }
+
+    private static func matchTier(
+        candidate: SearchBook,
+        targetName: String,
+        baseTargetName: String,
+        targetAuthor: String
+    ) -> CandidateMatchTier? {
+        let candClean = BookSourceSwitchService.cleanBookTitle(candidate.name)
+        let candName = RecommendationAggregator.normalizedBookToken(candClean)
+        let candBaseName = RecommendationAggregator.normalizedBookToken(stripTrailingParenthetical(candClean))
+        guard !candName.isEmpty else { return nil }
+
+        let candAuthor = RecommendationAggregator.normalizedBookToken(
+            RecommendationAggregator.cleanedAuthor(candidate.author)
+        )
+        let exactTitleMatch = candName == targetName
+            || (!baseTargetName.isEmpty && (candName == baseTargetName || candBaseName == baseTargetName))
+
+        let authorMatches: Bool
+        if !targetAuthor.isEmpty && !candAuthor.isEmpty {
+            authorMatches = candAuthor == targetAuthor
+                || candAuthor.contains(targetAuthor)
+                || targetAuthor.contains(candAuthor)
+        } else {
+            authorMatches = false
+        }
+
+        if exactTitleMatch {
+            if targetAuthor.isEmpty || candAuthor.isEmpty || authorMatches {
+                return .strict
+            }
+            // Rescue rare pirate-site 1-char author typos (e.g. "眀智" vs "明智") on unambiguous 6+ char exact titles.
+            if max(candName.count, targetName.count) >= 6 {
+                return .exactLongTitleAuthorVariant
+            }
+            return nil
+        }
+
+        let effectiveTarget = baseTargetName.isEmpty ? targetName : baseTargetName
+        let prefixTitleMatch = authorMatches
+            && min(candName.count, effectiveTarget.count) >= 4
+            && (candName.hasPrefix(effectiveTarget) || effectiveTarget.hasPrefix(candName))
+        return prefixTitleMatch ? .strict : nil
+    }
+
     private func searchFallbackFirstValid(
         book: RecommendedBook,
+        queryOverride: String,
         preloadFullTOC: Bool,
         sources: [BookSource],
         enabledByURL: [String: BookSource],
         hostLimiter: HostConcurrencyLimiter,
+        fastSearchHostLimiter: HostConcurrencyLimiter,
+        slowSearchHostLimiter: HostConcurrencyLimiter,
         circuitBreaker: VerificationCircuitBreaker
     ) async -> VerifiedRecommendationBook? {
         let cleanTitle = BookSourceSwitchService.cleanBookTitle(book.name)
-        let query = cleanTitle.isEmpty ? book.name : cleanTitle
-        let targetName = RecommendationAggregator.normalizedBookToken(query)
+        let baseTitle = cleanTitle.isEmpty ? book.name : cleanTitle
+        let activeQuery = queryOverride.trimmingCharacters(in: .whitespacesAndNewlines)
+        let targetName = RecommendationAggregator.normalizedBookToken(baseTitle)
+        let baseTargetName = RecommendationAggregator.normalizedBookToken(Self.stripTrailingParenthetical(baseTitle))
         let targetAuthor = RecommendationAggregator.normalizedBookToken(
             RecommendationAggregator.cleanedAuthor(book.author)
         )
-        guard !targetName.isEmpty else { return nil }
+        guard !activeQuery.isEmpty, !targetName.isEmpty else { return nil }
 
-        let stream = searchService.searchOutcomes(
-            keyword: query,
-            page: 1,
-            sources: sources,
-            maximumConcurrentSources: min(12, sources.count),
-            perSourceTimeout: min(max(fallbackHardDeadline - 3.5, 4.0), 8.5)
-        )
+        let perSourceTimeout = min(max(fallbackHardDeadline - 4.0, 4.0), 8.5)
+        let verifier = self
 
-        var triedBookKeys = Set<String>()
-        for await outcome in stream {
+        enum SourceWaveResult: Sendable {
+            case verified(VerifiedRecommendationBook)
+            case deferredVariant([SearchBook])
+            case none
+        }
+
+        var deferredVariantCandidates: [SearchBook] = []
+
+        // Search sources concurrently while pacing each host strictly (1/host for Jieqi, 3/host for ultra-fast).
+        // Per-source timeout begins ONLY after the host permit is granted, avoiding queue-induced timeouts.
+        let directHit: VerifiedRecommendationBook? = await withTaskGroup(of: SourceWaveResult.self) { group in
+            for source in sources {
+                group.addTask {
+                    if Task.isCancelled || circuitBreaker.isTripped(source.bookSourceUrl) {
+                        return .none
+                    }
+                    let limiter = Self.isUltraFastFreeSource(source) ? fastSearchHostLimiter : slowSearchHostLimiter
+                    let outcomes: [SourceSearchOutcome]
+                    do {
+                        outcomes = try await limiter.withPermit(for: source.bookSourceUrl) {
+                            var collected: [SourceSearchOutcome] = []
+                            let stream = verifier.searchService.searchOutcomes(
+                                keyword: activeQuery,
+                                page: 1,
+                                sources: [source],
+                                maximumConcurrentSources: 1,
+                                perSourceTimeout: perSourceTimeout,
+                                respectInputOrder: true
+                            )
+                            for await outcome in stream {
+                                collected.append(outcome)
+                            }
+                            return collected
+                        }
+                    } catch {
+                        return .none
+                    }
+                    if Task.isCancelled { return .none }
+
+                    var variants: [SearchBook] = []
+                    for outcome in outcomes {
+                        for candidate in outcome.books {
+                            if Task.isCancelled { return .none }
+                            guard let tier = Self.matchTier(
+                                candidate: candidate,
+                                targetName: targetName,
+                                baseTargetName: baseTargetName,
+                                targetAuthor: targetAuthor
+                            ) else { continue }
+                            if tier == .exactLongTitleAuthorVariant {
+                                variants.append(candidate)
+                                continue
+                            }
+                            guard let candSource = enabledByURL[candidate.origin],
+                                  !circuitBreaker.isTripped(candSource.bookSourceUrl) else { continue }
+                            if let verified = await verifier.probeMatchedCandidate(
+                                candidate,
+                                book: book,
+                                source: candSource,
+                                preloadFullTOC: preloadFullTOC,
+                                hostLimiter: hostLimiter,
+                                circuitBreaker: circuitBreaker
+                            ) {
+                                return .verified(verified)
+                            }
+                        }
+                    }
+                    return variants.isEmpty ? .none : .deferredVariant(variants)
+                }
+            }
+
+            while let result = await group.next() {
+                switch result {
+                case .verified(let verified):
+                    group.cancelAll()
+                    return verified
+                case .deferredVariant(let variants):
+                    deferredVariantCandidates.append(contentsOf: variants)
+                case .none:
+                    break
+                }
+            }
+            return nil
+        }
+
+        if let directHit {
+            return directHit
+        }
+        guard !Task.isCancelled, !deferredVariantCandidates.isEmpty else { return nil }
+
+        // Probe exact 6+ char title matches with minor author typos only if no strict author match succeeded.
+        var seenKeys = Set<String>()
+        for candidate in deferredVariantCandidates {
             if Task.isCancelled { return nil }
-            for candidate in outcome.books {
-                if Task.isCancelled { return nil }
-                let candClean = BookSourceSwitchService.cleanBookTitle(candidate.name)
-                let candName = RecommendationAggregator.normalizedBookToken(candClean)
-                let candAuthor = RecommendationAggregator.normalizedBookToken(
-                    RecommendationAggregator.cleanedAuthor(candidate.author)
-                )
-                let exactTitleMatch = candName == targetName
-                let authorMatches: Bool
-                if !targetAuthor.isEmpty && !candAuthor.isEmpty {
-                    authorMatches = candAuthor == targetAuthor
-                        || candAuthor.contains(targetAuthor)
-                        || targetAuthor.contains(candAuthor)
-                } else {
-                    authorMatches = false
-                }
-                let prefixTitleMatch = !exactTitleMatch
-                    && authorMatches
-                    && min(candName.count, targetName.count) >= 4
-                    && (candName.hasPrefix(targetName) || targetName.hasPrefix(candName))
-                guard exactTitleMatch || prefixTitleMatch else { continue }
-                if !targetAuthor.isEmpty && !candAuthor.isEmpty {
-                    guard authorMatches else { continue }
-                }
-
-                let key = candidate.origin + "|" + candidate.bookURL
-                guard triedBookKeys.insert(key).inserted,
-                      let source = enabledByURL[candidate.origin],
-                      !circuitBreaker.isTripped(source.bookSourceUrl) else { continue }
-
-                let report = await probeOriginWithLimiter(
-                    searchBook: candidate,
-                    source: source,
-                    preloadFullTOC: preloadFullTOC,
-                    hostLimiter: hostLimiter
-                )
-                if Task.isCancelled { return nil }
-
-                if let report, report.isUsable,
-                   !report.diagnostics.contains(where: { $0.code == "toc.cancelled" }) {
-                    circuitBreaker.recordSuccess(source.bookSourceUrl)
-                    let verifiedOrigin = RecommendationOrigin(
-                        sourceURL: source.bookSourceUrl,
-                        sourceName: source.bookSourceName,
-                        bookURL: report.book.bookUrl,
-                        kindTitle: book.primaryOrigin.kindTitle
-                    )
-                    let enriched = Self.enrichVerifiedBook(
-                        book,
-                        verifiedOrigin: verifiedOrigin,
-                        sourceOrder: source.customOrder,
-                        detailBook: report.book,
-                        chapters: report.chapters
-                    )
-                    return VerifiedRecommendationBook(
-                        recommendedBook: enriched,
-                        resolvedBook: report.book,
-                        source: source,
-                        chapters: report.chapters,
-                        isCompleteTOC: report.isCompleteTOC,
-                        usedCache: false
-                    )
-                } else {
-                    let isTimeout = Self.isTimeoutFailure(report)
-                    circuitBreaker.recordFailure(source.bookSourceUrl, kind: isTimeout ? .timeout : .hardRuleOrEmpty)
-                }
+            let key = candidate.origin + "|" + candidate.bookURL
+            guard seenKeys.insert(key).inserted,
+                  let candSource = enabledByURL[candidate.origin],
+                  !circuitBreaker.isTripped(candSource.bookSourceUrl) else { continue }
+            if let verified = await probeMatchedCandidate(
+                candidate,
+                book: book,
+                source: candSource,
+                preloadFullTOC: preloadFullTOC,
+                hostLimiter: hostLimiter,
+                circuitBreaker: circuitBreaker
+            ) {
+                return verified
             }
         }
         return nil
+    }
+
+    private func probeMatchedCandidate(
+        _ candidate: SearchBook,
+        book: RecommendedBook,
+        source: BookSource,
+        preloadFullTOC: Bool,
+        hostLimiter: HostConcurrencyLimiter,
+        circuitBreaker: VerificationCircuitBreaker
+    ) async -> VerifiedRecommendationBook? {
+        let report = await probeOriginWithLimiter(
+            searchBook: candidate,
+            source: source,
+            preloadFullTOC: preloadFullTOC,
+            hostLimiter: hostLimiter
+        )
+        if Task.isCancelled { return nil }
+
+        if let report, report.isUsable,
+           !report.diagnostics.contains(where: { $0.code == "toc.cancelled" }) {
+            circuitBreaker.recordSuccess(source.bookSourceUrl)
+            let verifiedOrigin = RecommendationOrigin(
+                sourceURL: source.bookSourceUrl,
+                sourceName: source.bookSourceName,
+                bookURL: report.book.bookUrl,
+                kindTitle: book.primaryOrigin.kindTitle
+            )
+            let enriched = Self.enrichVerifiedBook(
+                book,
+                verifiedOrigin: verifiedOrigin,
+                sourceOrder: source.customOrder,
+                detailBook: report.book,
+                chapters: report.chapters
+            )
+            return VerifiedRecommendationBook(
+                recommendedBook: enriched,
+                resolvedBook: report.book,
+                source: source,
+                chapters: report.chapters,
+                isCompleteTOC: report.isCompleteTOC,
+                usedCache: false
+            )
+        } else {
+            // Soften circuit-breaker penalty during fallback search probes (+1 weight = 4 consecutive 0-success failures)
+            // so a healthy golden search source is not permanently tripped by two isolated missing/empty books.
+            circuitBreaker.recordFailure(source.bookSourceUrl, kind: .timeout)
+            return nil
+        }
     }
 
     public static func prioritizeCandidates(
@@ -4708,10 +5324,10 @@ public struct RecommendationSourceVerifier: Sendable {
     private static func buildSearchCandidatePool(
         sources: [BookSource],
         sourceHealth: [String: SourceHealthRecord],
-        limit: Int,
+        limit: Int?,
         now: Date
     ) -> [BookSource] {
-        guard limit > 0 else { return [] }
+        if let limit, limit <= 0 { return [] }
         func isComplex(_ source: BookSource) -> Bool {
             let template = (source.searchUrl ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             return template.hasPrefix("@js:") || template.hasPrefix("<js>") || template.contains("webview") || template.contains("webjs")
@@ -4719,6 +5335,7 @@ public struct RecommendationSourceVerifier: Sendable {
         let searchable = sources.filter {
             $0.searchUrl?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
                 && $0.ruleToc?.chapterList?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+                && !isLoginGatedSource($0)
         }
         let sorted = searchable.sorted { lhs, rhs in
             let lc = isComplex(lhs)
@@ -4733,7 +5350,10 @@ public struct RecommendationSourceVerifier: Sendable {
             if lPaginated != rPaginated { return !lPaginated }
             return lhs.bookSourceName.localizedStandardCompare(rhs.bookSourceName) == .orderedAscending
         }
-        return Array(sorted.prefix(limit))
+        if let limit {
+            return Array(sorted.prefix(limit))
+        }
+        return sorted
     }
 
     private static func orderSearchSources(
@@ -4754,33 +5374,43 @@ public struct RecommendationSourceVerifier: Sendable {
         func affinityBoost(_ source: BookSource) -> Int {
             let blob = "\(source.bookSourceName) \(source.bookSourceUrl) \(source.searchUrl ?? "")".lowercased()
             var score = 0
+            if blob.contains("xiifan.com") {
+                return -200
+            }
             if isFanqie {
-                if blob.contains("snssdk") || blob.contains("木里") || blob.contains("pyfq") { score += 120 }
-                if blob.contains("23.225.143.232") || blob.contains("23.224.242.55") || blob.contains("零点看书") || blob.contains("森林文学") { score += 70 }
-                if blob.contains("xiifan") || blob.contains("ingml") || blob.contains("dingdian888") || blob.contains("biquge365") { score += 45 }
+                if blob.contains("23.225.143.232") || blob.contains("23.224.242.55") || blob.contains("零点看书") || blob.contains("森林文学") { score += 120 }
+                if blob.contains("ingml.cc") || blob.contains("dingdian888") || blob.contains("biquge365") || blob.contains("qbxs.net") { score += 85 }
+                if blob.contains("baowx") || blob.contains("qbiqus") || blob.contains("biquge345") || blob.contains("iinbqg") || blob.contains("xbqg777") { score += 55 }
             } else if isPOGB {
-                if blob.contains("新御书屋") || blob.contains("御书屋") || blob.contains("303wx") || blob.contains("文学阅读") { score += 100 }
-                if blob.contains("baowx") || blob.contains("aiyinbei") || blob.contains("longteng") || blob.contains("零点看书") { score += 60 }
+                if blob.contains("u9mm.com") || blob.contains("yy228.com") || blob.contains("eyushuwu") || blob.contains("新御书屋") || blob.contains("御书屋") { score += 120 }
+                if blob.contains("303wx") || blob.contains("文学阅读") || blob.contains("jiugangbi") || blob.contains("旧钢笔") { score += 95 }
+                if blob.contains("baowx") || blob.contains("aiyinbei") || blob.contains("longteng") || blob.contains("23.225.143.232") || blob.contains("23.224.242.55") { score += 70 }
             } else if isJinjiangOrFemale {
-                if blob.contains("303wx") || blob.contains("文学阅读") || blob.contains("jiugangbi") || blob.contains("旧钢笔") { score += 110 }
-                if blob.contains("baowx") || blob.contains("玩文学") || blob.contains("aiyinbei") || blob.contains("爱因贝") { score += 95 }
-                if blob.contains("dingdian888") || blob.contains("biquge365") || blob.contains("biquge345") || blob.contains("qbxs") { score += 75 }
-                if blob.contains("零点看书") || blob.contains("森林文学") || blob.contains("新御书屋") || blob.contains("言情") { score += 50 }
+                if blob.contains("23.225.143.232") || blob.contains("23.224.242.55") || blob.contains("零点看书") || blob.contains("森林文学") { score += 110 }
+                if blob.contains("303wx") || blob.contains("文学阅读") || blob.contains("jiugangbi") || blob.contains("旧钢笔") { score += 105 }
+                if blob.contains("baowx") || blob.contains("玩文学") || blob.contains("aiyinbei") || blob.contains("爱因贝") || blob.contains("xhwx8") { score += 95 }
+                if blob.contains("dingdian888") || blob.contains("biquge365") || blob.contains("qbxs.net") || blob.contains("biquge345") || blob.contains("qbiqus") { score += 80 }
+                if blob.contains("ingml.cc") || blob.contains("新御书屋") || blob.contains("言情") { score += 55 }
             } else {
                 // Qidian / QQReading / WeRead general & male hits
-                if blob.contains("23.225.143.232") || blob.contains("23.224.242.55") || blob.contains("零点看书") || blob.contains("森林文学") { score += 90 }
-                if blob.contains("xiifan") || blob.contains("ingml") || blob.contains("木里") { score += 70 }
-                if blob.contains("dingdian888") || blob.contains("biquge365") || blob.contains("qbxs") || blob.contains("iinbqg") || blob.contains("biquge345") || blob.contains("qbiqus") { score += 55 }
+                if blob.contains("23.225.143.232") || blob.contains("23.224.242.55") || blob.contains("零点看书") || blob.contains("森林文学") { score += 120 }
+                if blob.contains("ingml.cc") { score += 95 }
+                if blob.contains("dingdian888") || blob.contains("biquge365") || blob.contains("qbxs.net") { score += 85 }
+                if blob.contains("qbiqus") || blob.contains("biquge345") || blob.contains("iinbqg") || blob.contains("xbqg777") || blob.contains("biquge7.xyz") || blob.contains("xhwx8") { score += 65 }
+                if blob.contains("95kxs") || blob.contains("wuxiayue") || blob.contains("bqg123") || blob.contains("biquges123") || blob.contains("dtxsw") || blob.contains("zzdushu") { score += 45 }
             }
-            if !Self.hasPaginatedTOC(source) { score += 12 }
+            if !Self.hasPaginatedTOC(source) { score += 10 }
             return score
         }
 
         return pool.sorted { lhs, rhs in
             let lh = sourceHealth[lhs.bookSourceUrl]?.priorityScore(now: now) ?? 0
             let rh = sourceHealth[rhs.bookSourceUrl]?.priorityScore(now: now) ?? 0
-            // Strongly demote sources with negative health score below healthy ones.
-            if (lh < 0) != (rh < 0) { return lh >= 0 }
+            // Only demote persistently failing sources (score < -80) below healthy ones;
+            // mild transient penalties must not permanently banish golden sources.
+            let lSeverelyUnhealthy = lh < -80
+            let rSeverelyUnhealthy = rh < -80
+            if lSeverelyUnhealthy != rSeverelyUnhealthy { return !lSeverelyUnhealthy }
             let la = affinityBoost(lhs)
             let ra = affinityBoost(rhs)
             if la != ra { return la > ra }

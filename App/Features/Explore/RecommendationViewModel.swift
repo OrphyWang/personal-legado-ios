@@ -1306,6 +1306,18 @@ final class RecommendationViewModel: ObservableObject {
         noticeMessage = "已清空浏览降权记录"
     }
 
+    func clearStaleSourceHealth() {
+        loadCachedIndexIfNeeded()
+        var updated = userState
+        updated.sourceHealth.removeAll()
+        // Drop cached origins pointing at removed login-gated or flaky hosts so they cleanly re-verify onto free sources.
+        updated.resolvedOrigins = updated.resolvedOrigins.filter { _, origin in
+            let url = origin.sourceURL.lowercased()
+            return !url.contains("mulides-pyfq.ms.show") && !url.contains("xiifan.com")
+        }
+        persistUserState(updated)
+    }
+
     func setHideShelfBooks(_ hide: Bool) {
         loadCachedIndexIfNeeded()
         guard userState.hideShelfBooks != hide else { return }
